@@ -1166,6 +1166,24 @@ func (r *renderer) smartArtVertBoxes(nodes []*SmartArtNode, colorful bool, accen
 		slot = argbToRGBA(Color{ARGB: accentARGB})
 	}
 	white := color.RGBA{R: 255, G: 255, B: 255, A: 255}
+	// A lone node (the vertical-box-list deck's single "X") centres a wide
+	// card over the outlined box — Office: card 70% of the frame width from
+	// 4.2%, 47% of the frame height from 16.2%, label vertically centred at
+	// the card's left inset, non-italic. The multi-row ladder keeps r116.
+	if n == 1 {
+		obY := y + int(float64(h)*0.415)
+		obH := int(float64(h) * 0.456)
+		r.fillRectFast(image.Rect(x, obY, x+w, obY+obH), white)
+		r.drawRectBorder(image.Rect(x, obY, x+w, obY+obH), argbToRGBA(Color{ARGB: hexARGB(slot)}), 2, BorderSolid)
+		cardX := x + int(float64(w)*0.042)
+		cardW := int(float64(w) * 0.70)
+		cardY := y + int(float64(h)*0.162)
+		cardH := int(float64(h) * 0.473)
+		r.fillRoundedRect(cardX, cardY, cardW, cardH, int(float64(cardW)*0.045), slot)
+		fitFace, lines := r.smartArtFitFace(nodes[0].Text, int(float64(cardW)*0.82), int(float64(cardH)*0.60))
+		r.smartArtDrawLines(lines, fitFace, white, image.Rect(cardX+int(float64(cardW)*0.06), cardY, cardX+int(float64(cardW)*0.42), cardY+cardH))
+		return
+	}
 	pitch := float64(h) / float64(n)
 	outlineW := maxInt(int(float64(w)*0.003), 2)
 	cardX := x + int(float64(w)*0.054)
