@@ -73,6 +73,10 @@ type SmartArtModel struct {
 	// the labels — the continuous-block-process deck's look, measured off
 	// its Office export.
 	ContBlocks bool
+	// CenterHub marks loTypeId "radial3" (the diverging radial cycle): one
+	// big hub circle carrying its own label, satellites overlapping its rim
+	// — the center-cycle deck's look, measured off its Office export.
+	CenterHub bool
 	// Pyramid marks loTypeId "pyramid1" (the basic pyramid): stacked
 	// trapezoids under one apex, each level's label in black centred
 	// inside its band — pyramid1 decks, measured off their Office exports.
@@ -140,6 +144,7 @@ func parseSmartArtModel(data []byte) (*SmartArtModel, error) {
 	model.Process = strings.Contains(loCat, "process")
 	model.ProcessTwoBox = strings.HasPrefix(loType, "process")
 	model.ContBlocks = strings.HasPrefix(loType, "hProcess9")
+	model.CenterHub = strings.HasPrefix(loType, "radial3")
 	model.Pyramid = strings.HasPrefix(loType, "pyramid1")
 	// hList1 is the horizontal bullet list: its cards flow left to right
 	// (fill-color-list's three side-by-side header+body cards), so it must

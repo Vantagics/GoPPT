@@ -121,6 +121,10 @@ func (r *renderer) renderSmartArt(model *SmartArtModel, x, y, w, h int) {
 		r.smartArtContBlocks(nodes, model.Colorful, model.AccentARGB, face, x, y, w, h)
 		return
 	}
+	if model.CenterHub {
+		r.smartArtCenterHub(nodes, model.Colorful, face, x, y, w, h)
+		return
+	}
 	if model.Process {
 		if model.ProcessTwoBox {
 			r.smartArtTwoBox(nodes, model.Colorful, face, x, y, w, h)
@@ -261,6 +265,52 @@ func (r *renderer) smartArtContBlocks(nodes []*SmartArtNode, colorful bool, acce
 		_, lines := r.smartArtFitFace(node.Text, cardW-cardW*16/100, cardY1-cardY0-cardY0/10)
 		r.smartArtDrawLines(lines, face, white, image.Rect(cx0, cardY0, cx0+cardW, cardY1))
 	}
+}
+
+
+// smartArtCenterHub draws the radial3 family: one big hub circle carrying its
+// own label with the satellites overlapping its rim. Measured off the
+// center-cycle deck's Office export: the hub reads ~52% of the frame's short
+// side and the satellites ~26%, sitting at 120-degree spacing with their
+// centres just outside the hub's radius so each overlaps the rim; the
+// intersections darken like the same hue stacked twice, which the renderer
+// reproduces by drawing the satellites semi-transparent over the hub.
+func (r *renderer) smartArtCenterHub(nodes []*SmartArtNode, colorful bool, face font.Face, x, y, w, h int) {
+	if len(nodes) == 0 || w < 8 || h < 8 {
+		return
+	}
+	hub, kids := nodes[0], nodes[0].Children
+	_ = kids
+	short := minInt(w, h)
+	cx := x + w/2
+	cy := y + h/2
+	hubD := short * 52 / 100
+	satD := short * 26 / 100
+	slot := smartArtSlot(0, colorful)
+	// hub fill: the light mix the Office export shows
+	hubFill := smartArtBodyMix(slot, 0.45)
+	r.fillEllipseAA(cx-hubD/2, cy-hubD/2, hubD, hubD, hubFill)
+	// satellites at 120-degree spacing starting at the top
+	satR := float64(hubD) / 2 * 0.96
+	for i, kid := range kids {
+		angle := -math.Pi/2 + 2*math.Pi*float64(i)/float64(maxInt(1, len(kids)))
+		ncx := float64(cx) + satR*math.Cos(angle)
+		ncy := float64(cy) + satR*math.Sin(angle)
+		fc := hubFill
+		// semi-transparent satellite: over the hub the overlap darkens the
+		// way Office's stacked same-hue fills read
+		fc.A = 200
+		r.fillEllipseAA(int(ncx)-satD/2, int(ncy)-satD/2, satD, satD, fc)
+		// the white halo separating satellite from hub in the Office export
+		r.drawEllipseAA(int(ncx)-satD/2, int(ncy)-satD/2, satD, satD, color.RGBA{R: 255, G: 255, B: 255, A: 255}, 2)
+		_, lines := r.smartArtFitFace(kid.Text, satD-satD*16/100, satD*70/100)
+		r.smartArtDrawLines(lines, face, color.RGBA{A: 255}, image.Rect(int(ncx)-satD/2, int(ncy)-satD/2, int(ncx)+satD/2, int(ncy)+satD/2))
+	}
+	// hub label last, so satellites that overlap text stay beneath it
+	_, lines := r.smartArtFitFace(hub.Text, hubD-hubD*24/100, hubD*56/100)
+	hf := NewFont()
+	hf.Size = maxInt(12, minInt(64, hubD*10/100))
+	r.smartArtDrawLines(lines, r.getFace(hf), color.RGBA{A: 255}, image.Rect(cx-hubD/2, cy-hubD/2, cx+hubD/2, cy+hubD/2))
 }
 
 // flattenSmartArtTop unwraps a single empty root wrapper the tree may carry.
