@@ -126,6 +126,10 @@ func (r *renderer) renderSmartArt(model *SmartArtModel, x, y, w, h int) {
 		r.smartArtCenterHub(nodes, model.Colorful, face, x, y, w, h)
 		return
 	}
+	if model.StripRows {
+		r.smartArtStripRows(nodes, model.AccentARGB, face, x, y, w, h)
+		return
+	}
 	if model.ParentCards {
 		r.smartArtParentCards(nodes, face, x, y, w, h)
 		return
@@ -487,6 +491,87 @@ func (r *renderer) drawRoundedRectBorder(rect image.Rectangle, radius, width int
 	r.drawLineAA(x0+radius, y1-radius, x0, y1-radius, c, width)
 	r.drawLineAA(x1-radius, y1-radius, x1, y1-radius, c, width)
 }
+
+
+// smartArtStripRows draws the PictureStrips family: stacked white rects with
+// a blue border and a big black label, each fronted by the family's black
+// strip glyph — a tab shape with a diagonal cut and a thick base bar —
+// carrying the row number. Measured off the picture-strip deck's Office
+// export (1600x1200): rects span 0.345..0.845 canvas at 0.2877 canvas tall
+// with a 0.03 gap, and the glyph occupies the rect's left 0.11 canvas.
+func (r *renderer) smartArtStripRows(nodes []*SmartArtNode, accentARGB string, face font.Face, x, y, w, h int) {
+	n := len(nodes)
+	if n == 0 || w < 40 || h < 40 {
+		return
+	}
+	accent := smartArtSlot(0, false)
+	if accentARGB != "" {
+		accent = argbToRGBA(Color{ARGB: accentARGB})
+	}
+	white := color.RGBA{R: 255, G: 255, B: 255, A: 255}
+	black := color.RGBA{A: 255}
+	rectH := float64(h) * 0.2877 / float64(n) * 3
+	if rectH > float64(h)*0.88/float64(n) {
+		rectH = float64(h) * 0.88 / float64(n)
+	}
+	pitch := float64(h) * 0.97 / float64(n)
+	rectX := x + int(float64(w)*0.1206)
+	rectW := int(float64(w) * 0.7506)
+	for i, node := range nodes {
+		rectY := y + int(float64(i)*pitch)
+		rect := image.Rect(rectX, rectY, rectX+rectW, rectY+int(rectH))
+		r.fillRectFast(rect, white)
+		r.drawRectBorder(rect, argbToRGBA(Color{ARGB: hexARGB(accent)}), 2, BorderSolid)
+		// the strip glyph: a white tab with black bands — the top band
+		// running right, a diagonal band dropping to the right edge, the
+		// solid inner-corner triangle and the thick base bar (the Office
+		// glyph's four black masses)
+		glyphX0 := rectX - int(float64(w)*0.001)
+		glyphX1 := glyphX0 + int(float64(w)*0.165)
+		glyphY0 := rectY - int(float64(h)*0.028)
+		glyphY1 := rect.Max.Y + int(float64(h)*0.006)
+		r.fillRectFast(image.Rect(glyphX0, glyphY0, glyphX1, glyphY1), white)
+		gw := float64(glyphX1 - glyphX0)
+		gh := float64(glyphY1 - glyphY0)
+		cutStart := 0.36 // top band ends here; the diagonal takes over
+		// top band
+		r.fillPolygonAA([]fpoint{
+			{float64(glyphX0), float64(glyphY0)},
+			{float64(glyphX0) + gw*cutStart, float64(glyphY0)},
+			{float64(glyphX0) + gw*cutStart, float64(glyphY0) + gh*0.16},
+			{float64(glyphX0), float64(glyphY0) + gh*0.16},
+		}, black)
+		// diagonal band from the top band's end down to the right edge
+		r.fillPolygonAA([]fpoint{
+			{float64(glyphX0) + gw*cutStart, float64(glyphY0)},
+			{float64(glyphX0) + gw*cutStart + gw*0.10, float64(glyphY0)},
+			{float64(glyphX1), float64(glyphY0) + gh*0.34},
+			{float64(glyphX1), float64(glyphY0) + gh*0.52},
+			{float64(glyphX0) + gw*cutStart, float64(glyphY0) + gh*0.16},
+		}, black)
+		// solid inner-corner triangle
+		r.fillPolygonAA([]fpoint{
+			{float64(glyphX0) + gw*cutStart + gw*0.10, float64(glyphY0)},
+			{float64(glyphX1), float64(glyphY0) + gh*0.34 - gh*0.10},
+			{float64(glyphX1), float64(glyphY0) + gh*0.34},
+		}, black)
+		// thick base bar
+		r.fillRectFast(image.Rect(glyphX0, glyphY1-int(gh*0.16), glyphX1, glyphY1), black)
+		// the row number on the glyph's white pocket
+		num := fmt.Sprintf("%d", i+1)
+		numRect := image.Rect(glyphX0+int(gw*0.08), rectY+int(rectH)*22/100,
+			glyphX1-int(gw*0.10), rectY+int(rectH)*78/100)
+		nf := NewFont()
+		nf.Size = int(float64(h) * 0.038)
+		r.smartArtDrawLines([]string{num}, r.getFace(nf), black, numRect)
+		// the label, black, vertically centred in the white rect
+		fitFace, lines := r.smartArtFitFace(node.Text, int(float64(rectW)*0.5), int(float64(rectH)*0.6))
+		r.smartArtDrawLines(lines, fitFace, black, image.Rect(
+			rectX+int(float64(rectW)*0.16), rect.Min.Y,
+			rectX+int(float64(rectW)*0.72), rect.Max.Y))
+	}
+}
+
 
 // flattenSmartArtTop unwraps a single empty root wrapper the tree may carry.
 func flattenSmartArtTop(nodes []*SmartArtNode) []*SmartArtNode {

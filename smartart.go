@@ -73,6 +73,11 @@ type SmartArtModel struct {
 	// the labels — the continuous-block-process deck's look, measured off
 	// its Office export.
 	ContBlocks bool
+	// StripRows marks loTypeId "PictureStrips": stacked white bordered
+	// rects with black labels and the family's black strip glyph carrying
+	// the row number at each rect's left — the picture-strip deck's look,
+	// measured off its Office export.
+	StripRows bool
 	// ParentCards marks loTypeId "bList2" (the snake-rows bullet list):
 	// white rounded cards in a snake grid, each carrying its child label as
 	// a black bullet line at the top and the parent label on a grey footer
@@ -199,6 +204,7 @@ func parseSmartArtModel(data []byte) (*SmartArtModel, error) {
 	model.CenterHub = strings.HasPrefix(loType, "radial3")
 	model.MultiDir = strings.HasPrefix(loType, "cycle7")
 	model.ParentCards = strings.HasPrefix(loType, "bList2")
+	model.StripRows = strings.HasPrefix(loType, "PictureStrips")
 	model.Pyramid = strings.HasPrefix(loType, "pyramid1")
 	// hList1 is the horizontal bullet list: its cards flow left to right
 	// (fill-color-list's three side-by-side header+body cards), so it must
