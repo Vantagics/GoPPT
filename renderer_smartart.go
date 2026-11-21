@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"os"
 	"sort"
 	"strings"
 
@@ -123,6 +124,10 @@ func (r *renderer) renderSmartArt(model *SmartArtModel, x, y, w, h int) {
 	}
 	if model.CenterHub {
 		r.smartArtCenterHub(nodes, model.Colorful, face, x, y, w, h)
+		return
+	}
+	if model.ParentCards {
+		r.smartArtParentCards(nodes, face, x, y, w, h)
 		return
 	}
 	if model.MultiDir {
@@ -403,6 +408,84 @@ func (r *renderer) smartArtMultiDir(nodes []*SmartArtNode, colorful bool, accent
 		fitFace, lines := r.smartArtFitFace(node.Text, cardW-cardW*14/100, cardH*76/100)
 		r.smartArtDrawLines(lines, fitFace, color.RGBA{A: 255}, image.Rect(c0.X-cardW/2, c0.Y-cardH/2, c0.X+cardW/2, c0.Y+cardH/2))
 	}
+}
+
+
+// smartArtParentCards draws the bList2 family: white rounded cards in a snake
+// grid, each carrying its child label as a black bullet line at the top and
+// the parent label on a grey footer band, with the family's pale circle at
+// the band's right end. Measured off the snake-rows deck's Office export:
+// three columns of ~17%-wide cards (3% gutters) filling left to right, two
+// rows for six nodes, and a footer band ~24% of the card height.
+func (r *renderer) smartArtParentCards(nodes []*SmartArtNode, face font.Face, x, y, w, h int) {
+	n := len(nodes)
+	if n == 0 || w < 8 || h < 8 {
+		return
+	}
+	if os.Getenv("GOPPT_DEBUG_CARDS") != "" {
+		fmt.Fprintf(os.Stderr, "parentcards x=%d y=%d w=%d h=%d n=%d\n", x, y, w, h, n)
+	}
+	cols := (n + 1) / 2
+	if cols > 4 {
+		cols = 4
+	}
+	// Office measurements on this 16:9 deck (1600x900 export): cards 0.1531
+	// canvas wide at 0.0257 gutters starting 0.2375 canvas — the frame spans
+	// 0.6746 of the slide width, so in frame terms the cards read 22.7%
+	// wide with a 3.8% gutter from 11.1%; two rows pitched 53.3% of the
+	// frame height, card 45% tall, footer band 29.7% of it.
+	cardW := w * 227 / 1000
+	gutterX := w * 38 / 1000
+	cardH := h * 45 / 100
+	gutterY := h * 83 / 1000
+	gridX0 := x + w*111/1000
+	gridY0 := y - h*16/1000
+	white := color.RGBA{R: 255, G: 255, B: 255, A: 255}
+	black := color.RGBA{A: 255}
+	grey := color.RGBA{R: 165, G: 165, B: 165, A: 255}
+	pale := color.RGBA{R: 219, G: 219, B: 219, A: 255}
+	border := color.RGBA{R: 170, G: 170, B: 170, A: 255}
+	for i, node := range nodes {
+		col, row := i%cols, i/cols
+		cx0 := gridX0 + col*(cardW+gutterX)
+		cy0 := gridY0 + row*(cardH+gutterY)
+		rect := image.Rect(cx0, cy0, cx0+cardW, cy0+cardH)
+		r.fillRoundedRect(rect.Min.X, rect.Min.Y, rect.Dx(), rect.Dy(), rect.Dx()*6/100, white)
+		r.drawRoundedRectBorder(rect, rect.Dx()*6/100, 1, border)
+		// child label: black bullet line at the top-left inset
+		_, lines := r.smartArtFitFace("• "+node.Children[0].Text, rect.Dx()-rect.Dx()*12/100, rect.Dy()*30/100)
+		r.smartArtDrawLines(lines, face, black, image.Rect(
+			rect.Min.X+rect.Dx()*6/100, rect.Min.Y+rect.Dy()*5/100,
+			rect.Max.X-rect.Dx()*6/100, rect.Min.Y+rect.Dy()*35/100))
+		// grey footer band with the parent label
+		bandH := rect.Dy() * 24 / 100
+		band := image.Rect(rect.Min.X, rect.Max.Y-bandH, rect.Max.X, rect.Max.Y)
+		r.fillRectBlend(band, grey)
+		_, plines := r.smartArtFitFace(node.Text, band.Dx()-band.Dx()*30/100, band.Dy()*70/100)
+		r.smartArtDrawLines(plines, face, white, image.Rect(
+			band.Min.X+band.Dx()*3/100, band.Min.Y+band.Dy()*8/100,
+			band.Max.X-band.Dx()*24/100, band.Max.Y-band.Dy()*8/100))
+		// pale circle riding the band's right end: its centre sits on the
+		// card's right edge just above the band bottom (Office: 0.391, 0.470
+		// canvas against a 0.3906 card edge and 0.4944 band bottom)
+		cr := band.Dy() * 110 / 100
+		ccx := band.Max.X - cr/2
+		ccy := band.Max.Y - cr/2 + band.Dy()*6/100
+		r.fillEllipseAA(ccx-cr/2, ccy-cr/2, cr, cr, pale)
+	}
+}
+
+// drawRoundedRectBorder strokes a rounded rectangle outline.
+func (r *renderer) drawRoundedRectBorder(rect image.Rectangle, radius, width int, c color.RGBA) {
+	x0, y0, x1, y1 := rect.Min.X, rect.Min.Y, rect.Max.X, rect.Max.Y
+	r.drawLineAA(x0+radius, y0, x1-radius, y0, c, width)
+	r.drawLineAA(x0+radius, y1, x1-radius, y1, c, width)
+	r.drawLineAA(x0, y0+radius, x0, y1-radius, c, width)
+	r.drawLineAA(x1, y0+radius, x1, y1-radius, c, width)
+	r.drawLineAA(x0+radius, y0+radius, x0, y0+radius, c, width)
+	r.drawLineAA(x1-radius, y0+radius, x1, y0+radius, c, width)
+	r.drawLineAA(x0+radius, y1-radius, x0, y1-radius, c, width)
+	r.drawLineAA(x1-radius, y1-radius, x1, y1-radius, c, width)
 }
 
 // flattenSmartArtTop unwraps a single empty root wrapper the tree may carry.

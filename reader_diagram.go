@@ -155,7 +155,9 @@ func (r *PPTXReader) stashDiagramParts(zr *zip.Reader, slidePath string, rels []
 		// (the background-drawingml-fallback deck's green cross).
 		dataPath := st.auxPaths[0]
 		if dataBytes, ok := st.parts[dataPath]; ok {
-			if bg := parseSmartArtBgColor(dataBytes.data); bg != "" {
+			bgSrgb, bgScheme, bgOps := parseSmartArtBgSpec(dataBytes.data)
+			bg := resolveSmartArtBgSpec(pres, bgSrgb, bgScheme, bgOps)
+			if bg != "" {
 				rect := NewAutoShape()
 				rect.shapeType = AutoShapeRectangle
 				rect.SetOffsetX(dg.offsetX)
@@ -194,6 +196,12 @@ func (r *PPTXReader) stashDiagramParts(zr *zip.Reader, slidePath string, rels []
 							model.RTLSnake = true
 						}
 					}
+				}
+				// The engine path paints model.BgColor behind the layout —
+				// resolve the scheme form here where the theme table lives.
+				bgSrgb, bgScheme, bgOps := parseSmartArtBgSpec(dataBytes.data)
+				if bg := resolveSmartArtBgSpec(pres, bgSrgb, bgScheme, bgOps); bg != "" {
+					model.BgColor = bg
 				}
 				holder.model = model
 			}

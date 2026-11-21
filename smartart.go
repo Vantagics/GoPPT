@@ -73,6 +73,12 @@ type SmartArtModel struct {
 	// the labels — the continuous-block-process deck's look, measured off
 	// its Office export.
 	ContBlocks bool
+	// ParentCards marks loTypeId "bList2" (the snake-rows bullet list):
+	// white rounded cards in a snake grid, each carrying its child label as
+	// a black bullet line at the top and the parent label on a grey footer
+	// band with the family's pale circle at the band's right end — the
+	// snake-rows deck's look, measured off its Office export.
+	ParentCards bool
 	// MultiDir marks loTypeId "cycle7" (the multidirectional cycle): nodes
 	// as rounded cards on a ring with straight double-headed arrows between
 	// adjacent neighbours — the multidirectional deck's look, measured off
@@ -112,24 +118,63 @@ var errSmartArtNoModel = errors.New("smartart: no usable data model")
 // parseSmartArtBgColor extracts the diagram's own background colour from
 // <dgm:bg><a:solidFill><a:srgbClr val="…"/> — the coloured cross/panel
 // behind the node shapes (the background-drawingml-fallback deck's green).
-func parseSmartArtBgColor(data []byte) string {
+// parseSmartArtBgSpec extracts the diagram background's raw colour spec from
+// <dgm:bg>: an srgbClr value, or a schemeClr name with its transform children
+// (the BulletTimeline deck's cream panel is schemeClr accent4 at lumMod 20% /
+// lumOff 80%, which only resolves against the theme table the caller holds).
+func parseSmartArtBgSpec(data []byte) (srgb, scheme string, ops []themeColorOp) {
 	i := bytes.Index(data, []byte("<dgm:bg>"))
 	if i < 0 {
-		return ""
+		return "", "", nil
 	}
 	j := bytes.Index(data[i:], []byte("</dgm:bg>"))
 	if j < 0 {
-		return ""
+		return "", "", nil
 	}
 	seg := data[i : i+j]
-	m := bgColorRe.FindSubmatch(seg)
+	if m := bgColorRe.FindSubmatch(seg); m != nil {
+		return strings.ToUpper(string(m[1])), "", nil
+	}
+	m := bgSchemeRe.FindSubmatch(seg)
 	if m == nil {
+		return "", "", nil
+	}
+	scheme = string(m[1])
+	for _, om := range bgOpRe.FindAllSubmatch(seg, -1) {
+		if v, err := strconv.ParseFloat(string(om[2]), 64); err == nil {
+			ops = append(ops, themeColorOp{op: string(om[1]), val: v / 100000.0})
+		}
+	}
+	return "", scheme, ops
+}
+
+// resolveSmartArtBgSpec turns a parsed background spec into an ARGB string.
+func resolveSmartArtBgSpec(pres *Presentation, srgb, scheme string, ops []themeColorOp) string {
+	if srgb != "" {
+		return "FF" + srgb
+	}
+	if scheme == "" {
 		return ""
 	}
-	return "FF" + strings.ToUpper(string(m[1]))
+	argb := ""
+	if pres != nil && pres.themeColors != nil {
+		argb = pres.themeColors[scheme]
+	}
+	if argb == "" {
+		if scheme == "bg1" {
+			argb = "FFFFFFFF"
+		} else {
+			return ""
+		}
+	}
+	return string(applyColorOps(NewColor(argb), ops).ARGB)
 }
 
 var bgColorRe = regexp.MustCompile(`srgbClr val="([0-9A-Fa-f]{6})"`)
+
+var bgSchemeRe = regexp.MustCompile(`schemeClr val="([a-zA-Z0-9]+)"`)
+
+var bgOpRe = regexp.MustCompile(`(lumMod|lumOff|tint|shade|satMod|alpha) val="([0-9]+)"`)
 
 func parseSmartArtModel(data []byte) (*SmartArtModel, error) {
 	pts, loType, loCat, colorful, err := parseSmartArtPoints(data)
@@ -144,13 +189,16 @@ func parseSmartArtModel(data []byte) (*SmartArtModel, error) {
 	if err != nil {
 		return nil, err
 	}
-	model.BgColor = parseSmartArtBgColor(data)
+	if srgb, _, _ := parseSmartArtBgSpec(data); srgb != "" {
+		model.BgColor = "FF" + srgb
+	}
 	model.Colorful = colorful
 	model.Process = strings.Contains(loCat, "process")
 	model.ProcessTwoBox = strings.HasPrefix(loType, "process")
 	model.ContBlocks = strings.HasPrefix(loType, "hProcess9")
 	model.CenterHub = strings.HasPrefix(loType, "radial3")
 	model.MultiDir = strings.HasPrefix(loType, "cycle7")
+	model.ParentCards = strings.HasPrefix(loType, "bList2")
 	model.Pyramid = strings.HasPrefix(loType, "pyramid1")
 	// hList1 is the horizontal bullet list: its cards flow left to right
 	// (fill-color-list's three side-by-side header+body cards), so it must
