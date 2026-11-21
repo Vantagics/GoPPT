@@ -333,3 +333,15 @@ alphaModFix 写回（r108）、母版装饰形状写回（r109）。
    的逐字符曲线定位与 3D 挤出渲染。
 10. **图像艺术效果**：ArtisticEffectSample 9.93——a14:imgProps 的
    模糊/玻璃等图像滤镜渲染。
+
+6t. **r158 语料扩容轮（79→150）**：LO core sd/qa 全量 423 份里选 52 +
+POI 独有 18 + 真实中文生日 deck 1。渲染侧 68 deck 均值 5.04%、中位
+0.99%、38 deck <2%。gen 侧几乎全零（activex_picture 4.68 例外）。
+新修四机制（见提交 r158）。剩余榜首：BulletTimeline 61.4（2024 族）、
+snake-rows 29.4（bList2 的 cached-dsp 渲染）、picture-strip 25.5、gear
+20.9、slide-sections 18.9、backgrounds 12.9（slide03 底纹族）、
+center-cycle 12.6/multidirectional 11.7/Segmented_Cycle 7.3（cycle 变体）、
+45541 slide08 97（OLE 缩略图是矢量 WMF：246 PATBLT/106 DIBBITBLT/136
+EXTTEXTOUT 的通用矢量渲染器缺失）、tdf149551_Pyramid 8.1（同 cached-dsp
+路径）、hprocess9 4.9（cached-dsp 路径丢箭头与首卡——引擎族只救无
+缓存的 deck）。
