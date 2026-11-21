@@ -3519,14 +3519,84 @@ func (r *renderer) renderCustomPathFill(cp *CustomGeomPath, fill *Fill, ox, oy, 
 	subs := r.customPathToPixelSubpaths(cp, ox, oy, w, h)
 	// Each subpath fills on its own, except the ones whose source <a:path>
 	// declared fill="none": the marker's inner rectangle region stays glass.
+	// A shape whose <a:path> carries several closed contours fills them all
+	// together under the even-odd rule — the slide-sections deck's numbered
+	// discs draw the digit bites as separate subpaths, and Office renders
+	// them as holes, not overlaps.
+	var fillables [][]fpoint
 	for i, sub := range subs {
 		if i < len(cp.subPathNoFill) && cp.subPathNoFill[i] {
 			continue
 		}
-		if len(sub) < 3 {
-			continue
+		if len(sub) >= 3 {
+			fillables = append(fillables, sub)
 		}
-		r.fillPolygon(sub, fc)
+	}
+	if len(fillables) == 1 {
+		r.fillPolygon(fillables[0], fc)
+		return
+	}
+	if len(fillables) > 1 {
+		r.fillPolygonEvenOdd(fillables, fc)
+	}
+}
+
+// fillPolygonEvenOdd fills several closed subpaths as one region under the
+// even-odd rule: every scanline counts the crossings of ALL subpaths' edges
+// and paints alternate spans, so a contour nested inside another becomes a
+// hole regardless of winding direction.
+func (r *renderer) fillPolygonEvenOdd(subs [][]fpoint, c color.RGBA) {
+	total := 0
+	minY, maxY := math.Inf(1), math.Inf(-1)
+	for _, sub := range subs {
+		total += len(sub)
+		for _, p := range sub {
+			if p.y < minY {
+				minY = p.y
+			}
+			if p.y > maxY {
+				maxY = p.y
+			}
+		}
+	}
+	if total < 3 || maxY < minY {
+		return
+	}
+	intersections := make([]float64, 0, total)
+	for y := int(minY); y <= int(maxY); y++ {
+		fy := float64(y) + 0.5
+		intersections = intersections[:0]
+		for _, sub := range subs {
+			n := len(sub)
+			for i := 0; i < n; i++ {
+				j := (i + 1) % n
+				py1, py2 := sub[i].y, sub[j].y
+				if py1 > py2 {
+					py1, py2 = py2, py1
+				}
+				if fy < py1 || fy >= py2 {
+					continue
+				}
+				dy := sub[j].y - sub[i].y
+				if dy == 0 {
+					continue
+				}
+				t := (fy - sub[i].y) / dy
+				intersections = append(intersections, sub[i].x+t*(sub[j].x-sub[i].x))
+			}
+		}
+		sort.Float64s(intersections)
+		for i := 0; i+1 < len(intersections); i += 2 {
+			x1 := int(math.Ceil(intersections[i]))
+			x2 := int(math.Floor(intersections[i+1]))
+			if x1 <= x2 {
+				if c.A == 255 {
+					r.fillRectFast(image.Rect(x1, y, x2+1, y+1), c)
+				} else {
+					r.fillRectBlend(image.Rect(x1, y, x2+1, y+1), c)
+				}
+			}
+		}
 	}
 }
 

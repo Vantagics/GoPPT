@@ -226,3 +226,70 @@ func rgbaAt(img image.Image, x, y int) color.RGBA {
 func isWhiteish(c color.RGBA) bool {
 	return c.A == 255 && c.R > 246 && c.G > 246 && c.B > 246
 }
+
+// TestCustomGeomEvenOddSubpathHoles covers the multi-subpath fill rule: a
+// custGeom whose <a:path> holds several closed contours fills them together
+// under the even-odd rule, so an inner contour becomes a hole (the
+// slide-sections deck's digit bites) instead of an overlap.
+func TestCustomGeomEvenOddSubpathHoles(t *testing.T) {
+	pres := New()
+	slide, _ := pres.GetSlide(0)
+	sh := NewRichTextShape()
+	sh.SetOffsetX(914400).SetOffsetY(914400).SetWidth(3657600).SetHeight(3657600)
+	sh.SetFill(NewFill().SetSolid(Color{ARGB: "FFE06610"}))
+	// outer 1000x1000 square, inner 400x400 square centred: the centre must
+	// stay unfilled (hole), the ring filled. One point per lnTo — the
+	// OOXML grammar.
+	cp := &CustomGeomPath{Width: 1000, Height: 1000}
+	square := func(x0, y0, side int64) []PathPoint {
+		return []PathPoint{
+			{X: x0, Y: y0}, {X: x0 + side, Y: y0}, {X: x0 + side, Y: y0 + side}, {X: x0, Y: y0 + side},
+		}
+	}
+	outer, inner := square(0, 0, 1000), square(300, 300, 400)
+	cp.Commands = []PathCommand{
+		{Type: "moveTo", Pts: outer[:1]},
+		{Type: "lnTo", Pts: outer[1:2]},
+		{Type: "lnTo", Pts: outer[2:3]},
+		{Type: "lnTo", Pts: outer[3:4]},
+		{Type: "close"},
+		{Type: "moveTo", Pts: inner[:1]},
+		{Type: "lnTo", Pts: inner[1:2]},
+		{Type: "lnTo", Pts: inner[2:3]},
+		{Type: "lnTo", Pts: inner[3:4]},
+		{Type: "close"},
+	}
+	sh.SetCustomPath(cp)
+	slide.AddShape(sh)
+
+	imgs, err := pres.SlidesToImages(goldenOptions(NewFontCache()))
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	img := imgs[0]
+	filled := func(x, y int) bool { return !isWhiteish(rgbaAt(img, x, y)) }
+	// frame: 914400..4572000 EMU of the default slide; the pixel scales come
+	// from the rendered image against the slide's own EMU canvas.
+	px := func(emu int64) int { return int(float64(emu) / float64(pres.layout.CX) * float64(img.Bounds().Dx())) }
+	py := func(emu int64) int { return int(float64(emu) / float64(pres.layout.CY) * float64(img.Bounds().Dy())) }
+	ringX, ringY := px(914400+3657600*88/1000), py(914400+3657600*10/1000)
+	holeX, holeY := px(914400+3657600*500/1000), py(914400+3657600*500/1000)
+	if !filled(ringX, ringY) {
+		// diagnostics: where did the fill land, if anywhere?
+		found := 0
+		for yy := 0; yy < img.Bounds().Dy(); yy += 4 {
+			for xx := 0; xx < img.Bounds().Dx(); xx += 4 {
+				if filled(xx, yy) {
+					found++
+					if found <= 5 {
+						t.Logf("filled pixel at (%d,%d) = %v", xx, yy, rgbaAt(img, xx, yy))
+					}
+				}
+			}
+		}
+		t.Fatalf("ring pixel (%d,%d) is unfilled; the outer contour is missing (filled samples: %d)", ringX, ringY, found)
+	}
+	if filled(holeX, holeY) {
+		t.Fatalf("hole pixel (%d,%d) is filled; the inner contour did not punch a hole", holeX, holeY)
+	}
+}
