@@ -401,3 +401,15 @@ tdf149551_SmartArt_Gear **20.87→5.1**。
 剩余榜首：45541 三件套 16.0（OLE 矢量 WMF）、backgrounds 12.9（纹理
 重采样）、tdf149551_Pyramid 8.1（cached-dsp 颜色伪影）、center-cycle
 6.98（hub 标签几何）、aptia 6.9（真实 deck）。
+
+6z. **r166 矢量 WMF 渲染器（45541 slide08 97→51，语料均值 2.47）**：
+45541 的 OLE 预览是矢量 WMF——表格用 META_RECTANGLE/PATBLT/POLYGON 填充
+画的，不是 DIB；decodeWMFDIB 只留 DIB+文本，OLE 形状因此只剩蓝色母版
+背景。walker 现在收集矢量图元：RECTANGLE/PATBLT/POLYGON 填充、
+POLYLINE/LINETO 描边，经 GDI 对象表（CREATEBRUSHINDIRECT/
+CREATEPENINDIRECT/DIBCREATEPATTERNBRUSH/SELECTOBJECT）取色；META_SETROP2
+的 R2_WHITE 让黑画刷填出白格（预览画格的方式）；BS_DIBPATTERN/PATTERN
+画刷以白色近似（图案 DIB 未解码——灰色 Non-Feasible 列与部分面板仍是
+黑块，为剩余差距）；SETWINDOWORG 偏移、矩形角归一、PatBlt
+WHITENESS/BLACKNESS。图元经一次性 subRenderer 用库的抗锯齿填充/画线
+画在 metafile 画布上，置于既有 ExtTextOut 之下。
