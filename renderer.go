@@ -10395,6 +10395,31 @@ func findEmbeddedImage(data []byte) image.Image {
 // StretchDIBits (0x0B41) or SetDIBitsToDevice (0x0D33) records that
 // contain a BITMAPINFOHEADER.
 //
+// rop2FillColour resolves a fill colour under the current META_SETROP2 mode:
+// R2_WHITE paints white and R2_BLACK black whatever brush is selected.
+func rop2FillColour(rop2 int, brush color.RGBA) color.RGBA {
+	switch rop2 {
+	case 4: // R2_WHITE
+		return color.RGBA{R: 255, G: 255, B: 255, A: 255}
+	case 1: // R2_BLACK
+		return color.RGBA{A: 255}
+	}
+	return brush
+}
+
+// wmfBrush/wmfPen are the LOGBRUSH16/LOGPEN16 the META_CREATEBRUSHINDIRECT
+// and META_CREATEPENINDIRECT records install into the object table.
+type wmfBrush struct {
+	style uint16    // 1 = BS_NULL: the shape fills nothing
+	color color.RGBA
+}
+
+type wmfPen struct {
+	style uint16 // 5 = PS_NULL: the outline draws nothing
+	width int
+	color color.RGBA
+}
+
 // wmfFont is the LOGFONT a META_CREATEFONTINDIRECT record installs into
 // the object table. wmfTextRecord is one ExtTextOut with the GDI state it
 // played under.
@@ -10435,10 +10460,37 @@ func decodeWMFDIB(data []byte, fc *FontCache) image.Image {
 
 	var dibs []dibRecord
 	var texts []wmfTextRecord
+	// Vector primitives the walker collects: the OLE thumbnails' tables and
+	// backplates are META_RECTANGLE/PATBLT/POLYGON fills, not bitmaps, and a
+	// walker that keeps only DIBs renders them as nothing.
+	type vecFill struct {
+		x, y, w, h int    // rectangle form (polygon fills carry pts)
+		pts        []fpoint
+		color      color.RGBA
+	}
+	type vecStroke struct {
+		pts   []fpoint
+		color color.RGBA
+		width int
+	}
+	var vecFills []vecFill
+	var vecStrokes []vecStroke
 	// GDI state the text records need: the object table (fonts at the slots
 	// creates fill, SelectObject picks by index), the current font, the text
 	// colour and the text alignment.
 	objects := make([]interface{}, 0, 8)
+	orgX, orgY := 0, 0
+	curX, curY := 0, 0
+	// brush/pen styles: 1 = BS_NULL (no fill), 5 = PS_NULL (no stroke)
+	curBrushStyle := uint16(0)
+	curBrushColor := color.RGBA{R: 255, G: 255, B: 255, A: 255}
+	curPenStyle := uint16(0)
+	curPenWidth := 1
+	curPenColor := color.RGBA{R: 0, G: 0, B: 0, A: 255}
+	// META_SETROP2's drawing mode: R2_WHITE (4) paints every fill white and
+	// R2_BLACK (1) black regardless of the brush — the OLE table previews
+	// draw their cells white through a black brush this way.
+	rop2 := 13 // R2_COPYPEN
 	newObjectSlot := func(v interface{}) int {
 		for i, o := range objects {
 			if o == nil {
@@ -10515,6 +10567,174 @@ func decodeWMFDIB(data []byte, fc *FontCache) image.Image {
 				}
 			}
 
+		case 0x020B: // SetWindowOrg
+			if recBytes >= 10 {
+				orgY = int(int16(uint16(data[pos+6]) | uint16(data[pos+7])<<8))
+				orgX = int(int16(uint16(data[pos+8]) | uint16(data[pos+9])<<8))
+			}
+		case 0x0214: // MoveTo (y, x)
+			if recBytes >= 10 {
+				curY = int(int16(uint16(data[pos+6]) | uint16(data[pos+7])<<8))
+				curX = int(int16(uint16(data[pos+8]) | uint16(data[pos+9])<<8))
+			}
+		case 0x0213: // LineTo (y, x)
+			if recBytes >= 10 {
+				ny := int(int16(uint16(data[pos+6]) | uint16(data[pos+7])<<8))
+				nx := int(int16(uint16(data[pos+8]) | uint16(data[pos+9])<<8))
+				if curPenStyle != 5 {
+					vecStrokes = append(vecStrokes, vecStroke{
+						pts:   []fpoint{{float64(curX - orgX), float64(curY - orgY)}, {float64(nx - orgX), float64(ny - orgY)}},
+						color: curPenColor,
+						width: curPenWidth,
+					})
+				}
+				curX, curY = nx, ny
+			}
+		case 0x041B: // Rectangle (yTop, xLeft, yBottom, xRight)
+			if os.Getenv("GOPPT_DEBUG_WMFVEC") != "" {
+				fmt.Fprintf(os.Stderr, "RECT brushStyle=%d color=%v recBytes=%d\n", curBrushStyle, curBrushColor, recBytes)
+			}
+			if recBytes >= 14 {
+				yTop := int(int16(uint16(data[pos+6]) | uint16(data[pos+7])<<8))
+				xLeft := int(int16(uint16(data[pos+8]) | uint16(data[pos+9])<<8))
+				yBot := int(int16(uint16(data[pos+10]) | uint16(data[pos+11])<<8))
+				xRight := int(int16(uint16(data[pos+12]) | uint16(data[pos+13])<<8))
+				// GDI rectangles are order-insensitive: the file plays them
+				// bottom-up with the corners swapped, so normalise.
+				if xRight < xLeft {
+					xLeft, xRight = xRight, xLeft
+				}
+				if yBot < yTop {
+					yTop, yBot = yBot, yTop
+				}
+				if curBrushStyle != 1 {
+					fc := rop2FillColour(rop2, curBrushColor)
+					if os.Getenv("GOPPT_DEBUG_WMFVEC") != "" {
+						fmt.Fprintf(os.Stderr, "RECTFILL x=%d y=%d w=%d h=%d color=%v\n",
+							xLeft-orgX, yTop-orgY, xRight-xLeft, yBot-yTop, fc)
+					}
+					vecFills = append(vecFills, vecFill{
+						x: xLeft - orgX, y: yTop - orgY,
+						w: xRight - xLeft, h: yBot - yTop, color: fc,
+					})
+				}
+				if curPenStyle != 5 {
+					vecStrokes = append(vecStrokes, vecStroke{
+						pts: []fpoint{
+							{float64(xLeft - orgX), float64(yTop - orgY)},
+							{float64(xRight - orgX), float64(yTop - orgY)},
+							{float64(xRight - orgX), float64(yBot - orgY)},
+							{float64(xLeft - orgX), float64(yBot - orgY)},
+							{float64(xLeft - orgX), float64(yTop - orgY)},
+						},
+						color: curPenColor,
+						width: curPenWidth,
+					})
+				}
+			}
+		case 0x061D: // PatBlt (rop u32, height, width, yDest, xDest)
+			if recBytes >= 18 {
+				rop := uint32(data[pos+6]) | uint32(data[pos+7])<<8 | uint32(data[pos+8])<<16 | uint32(data[pos+9])<<24
+				height := int(int16(uint16(data[pos+10]) | uint16(data[pos+11])<<8))
+				width := int(int16(uint16(data[pos+12]) | uint16(data[pos+13])<<8))
+				yDest := int(int16(uint16(data[pos+14]) | uint16(data[pos+15])<<8))
+				xDest := int(int16(uint16(data[pos+16]) | uint16(data[pos+17])<<8))
+				if height > 0 && width > 0 {
+					if os.Getenv("GOPPT_DEBUG_WMFVEC") != "" {
+						fmt.Fprintf(os.Stderr, "PATBLT rop=%08x x=%d y=%d w=%d h=%d brush=%d color=%v\n",
+							rop, xDest-orgX, yDest-orgY, width, height, curBrushStyle, curBrushColor)
+					}
+					switch rop {
+					case 0x00FF0062: // WHITENESS
+						vecFills = append(vecFills, vecFill{
+							x: xDest - orgX, y: yDest - orgY, w: width, h: height,
+							color: color.RGBA{R: 255, G: 255, B: 255, A: 255},
+						})
+					case 0x00000042: // BLACKNESS
+						vecFills = append(vecFills, vecFill{
+							x: xDest - orgX, y: yDest - orgY, w: width, h: height,
+							color: color.RGBA{A: 255},
+						})
+					default:
+						// BS_DIBPATTERN/BS_PATTERN brushes carry their colour
+						// in the pattern DIB, which the walker does not
+						// decode; the OLE previews' patterns are the white
+						// backdrop and white cells (Office's export shows
+						// both white), so a pattern brush stands in white.
+						if curBrushStyle == 5 || curBrushStyle == 3 {
+							vecFills = append(vecFills, vecFill{
+								x: xDest - orgX, y: yDest - orgY, w: width, h: height,
+								color: rop2FillColour(rop2, color.RGBA{R: 255, G: 255, B: 255, A: 255}),
+							})
+						} else if curBrushStyle != 1 {
+							vecFills = append(vecFills, vecFill{
+								x: xDest - orgX, y: yDest - orgY, w: width, h: height,
+								color: rop2FillColour(rop2, curBrushColor),
+							})
+						}
+					}
+				}
+			}
+		case 0x0324: // Polygon (count, points x/y)
+			if recBytes >= 8 {
+				count := int(int16(uint16(data[pos+6]) | uint16(data[pos+7])<<8))
+				avail := (recBytes - 8) / 4
+				if count > 0 && count <= avail {
+					pts := make([]fpoint, 0, count)
+					for i := 0; i < count; i++ {
+						px := int(int16(uint16(data[pos+8+i*4]) | uint16(data[pos+9+i*4])<<8))
+						py := int(int16(uint16(data[pos+10+i*4]) | uint16(data[pos+11+i*4])<<8))
+						pts = append(pts, fpoint{float64(px - orgX), float64(py - orgY)})
+					}
+					if curBrushStyle != 1 {
+						if os.Getenv("GOPPT_DEBUG_WMFVEC") != "" {
+							minX, minY := 1<<30, 1<<30
+							maxX, maxY := -1<<30, -1<<30
+							for _, p := range pts {
+								if int(p.x) < minX {
+									minX = int(p.x)
+								}
+								if int(p.y) < minY {
+									minY = int(p.y)
+								}
+								if int(p.x) > maxX {
+									maxX = int(p.x)
+								}
+								if int(p.y) > maxY {
+									maxY = int(p.y)
+								}
+							}
+							fmt.Fprintf(os.Stderr, "POLYFILL n=%d bbox=(%d,%d)..(%d,%d) color=%v\n",
+								len(pts), minX, minY, maxX, maxY, curBrushColor)
+						}
+						vecFills = append(vecFills, vecFill{pts: pts, color: curBrushColor})
+					}
+					if curPenStyle != 5 {
+						closed := append(append([]fpoint{}, pts...), pts[0])
+						vecStrokes = append(vecStrokes, vecStroke{pts: closed, color: curPenColor, width: curPenWidth})
+					}
+				}
+			}
+		case 0x0325: // PolyLine (count, points)
+			if recBytes >= 8 {
+				count := int(int16(uint16(data[pos+6]) | uint16(data[pos+7])<<8))
+				avail := (recBytes - 8) / 4
+				if count > 1 && count <= avail {
+					pts := make([]fpoint, 0, count)
+					for i := 0; i < count; i++ {
+						px := int(int16(uint16(data[pos+8+i*4]) | uint16(data[pos+9+i*4])<<8))
+						py := int(int16(uint16(data[pos+10+i*4]) | uint16(data[pos+11+i*4])<<8))
+						pts = append(pts, fpoint{float64(px - orgX), float64(py - orgY)})
+					}
+					if curPenStyle != 5 {
+						vecStrokes = append(vecStrokes, vecStroke{pts: pts, color: curPenColor, width: curPenWidth})
+					}
+				}
+			}
+		case 0x0104: // SetRop2
+			if recBytes >= 8 {
+				rop2 = int(uint16(data[pos+6]) | uint16(data[pos+7])<<8)
+			}
 		case 0x012E: // SetTextAlign
 			if recBytes >= 8 {
 				textAlign = uint16(data[pos+6]) | uint16(data[pos+7])<<8
@@ -10549,15 +10769,50 @@ func decodeWMFDIB(data []byte, fc *FontCache) image.Image {
 				newObjectSlot(f)
 			}
 
-		case 0x02FA, 0x02FC, 0x06FF: // CreatePenIndirect/BrushIndirect/Pen
-			newObjectSlot(struct{}{})
+		case 0x02FA: // CreateBrushIndirect: style u16, COLORREF u32, hatch u16
+			if recBytes >= 14 {
+				style := uint16(data[pos+6]) | uint16(data[pos+7])<<8
+				cr := uint32(data[pos+8]) | uint32(data[pos+9])<<8 | uint32(data[pos+10])<<16 | uint32(data[pos+11])<<24
+				bc := color.RGBA{R: uint8(cr & 0xFF), G: uint8((cr >> 8) & 0xFF), B: uint8((cr >> 16) & 0xFF), A: 255}
+				if os.Getenv("GOPPT_DEBUG_WMFVEC") != "" {
+					fmt.Fprintf(os.Stderr, "CREATEBRUSH style=%d color=%v", style, bc)
+					fmt.Fprintf(os.Stderr, " raw=% x", data[pos+6:pos+14])
+					fmt.Fprintf(os.Stderr, "\n")
+				}
+				newObjectSlot(wmfBrush{style: style, color: bc})
+			}
+		case 0x0142: // DibCreatePatternBrush — the pattern DIB encodes the
+			// cell fill; the OLE table previews carry white/gray patterns,
+			// and the Office export shows white cells, so stand in white.
+			newObjectSlot(wmfBrush{style: 0, color: color.RGBA{R: 255, G: 255, B: 255, A: 255}})
+		case 0x02FC: // CreatePenIndirect: style u16, widthX u16, widthY u16, COLORREF u32
+			if recBytes >= 16 {
+				style := uint16(data[pos+6]) | uint16(data[pos+7])<<8
+				w := int(int16(uint16(data[pos+8]) | uint16(data[pos+9])<<8))
+				cr := uint32(data[pos+12]) | uint32(data[pos+13])<<8 | uint32(data[pos+14])<<16 | uint32(data[pos+15])<<24
+				pc := color.RGBA{R: uint8(cr & 0xFF), G: uint8((cr >> 8) & 0xFF), B: uint8((cr >> 16) & 0xFF), A: 255}
+				newObjectSlot(wmfPen{style: style, width: maxInt(w, 1), color: pc})
+			}
+		case 0x06FF: // CreatePen — style u16, widthX u16, widthY u16, COLORREF u32
+			if recBytes >= 16 {
+				style := uint16(data[pos+6]) | uint16(data[pos+7])<<8
+				w := int(int16(uint16(data[pos+8]) | uint16(data[pos+9])<<8))
+				cr := uint32(data[pos+12]) | uint32(data[pos+13])<<8 | uint32(data[pos+14])<<16 | uint32(data[pos+15])<<24
+				pc := color.RGBA{R: uint8(cr & 0xFF), G: uint8((cr >> 8) & 0xFF), B: uint8((cr >> 16) & 0xFF), A: 255}
+				newObjectSlot(wmfPen{style: style, width: maxInt(w, 1), color: pc})
+			}
 
 		case 0x012D: // SelectObject
 			if recBytes >= 8 {
 				idx := int(uint16(data[pos+6]) | uint16(data[pos+7])<<8)
 				if idx >= 0 && idx < len(objects) {
-					if f, ok := objects[idx].(*wmfFont); ok {
-						curFont = f
+					switch o := objects[idx].(type) {
+					case *wmfFont:
+						curFont = o
+					case wmfBrush:
+						curBrushStyle, curBrushColor = o.style, o.color
+					case wmfPen:
+						curPenStyle, curPenWidth, curPenColor = o.style, o.width, o.color
 					}
 				}
 			}
@@ -10605,7 +10860,7 @@ func decodeWMFDIB(data []byte, fc *FontCache) image.Image {
 		pos += recBytes
 	}
 
-	if len(dibs) == 0 && len(texts) == 0 {
+	if len(dibs) == 0 && len(texts) == 0 && len(vecFills) == 0 {
 		return nil
 	}
 
@@ -10636,7 +10891,11 @@ func decodeWMFDIB(data []byte, fc *FontCache) image.Image {
 	// metafiles — OLE equation previews above all — stay transparent so they
 	// overprint whatever the slide already has, exactly as PowerPoint plays
 	// them: two stacked Equation objects must show through each other.
-	if len(dibs) > 0 {
+	if len(dibs) > 0 || len(vecFills) > 0 {
+		// Vector thumbnails' own records paint their backdrop (the OLE
+		// slide preview's white RECTANGLE), so a canvas without one renders
+		// the slide's background through the shape — the white here only
+		// backs bitmap metafiles whose DIBs composite against it.
 		draw.Draw(canvas, canvas.Bounds(), &image.Uniform{color.White}, image.Point{}, draw.Src)
 	}
 
@@ -10665,6 +10924,32 @@ func decodeWMFDIB(data []byte, fc *FontCache) image.Image {
 		} else {
 			// Simple draw
 			draw.Draw(canvas, image.Rect(dx, dy, dx+dw, dy+dh), scaled, image.Point{}, draw.Over)
+		}
+	}
+
+	// Draw vector fills then strokes: the OLE preview's table is a pile of
+	// RECTANGLE/PATBLT fills with pen outlines, played in GDI order.
+	// A throwaway renderer bound to the canvas reuses the library's
+	// antialiased polygon and line painters; the metafile walker has no
+	// renderer of its own.
+	tmp := (&renderer{img: canvas}).subRenderer(canvas)
+	for _, f := range vecFills {
+		if f.pts != nil {
+			tmp.fillPolygonAA(f.pts, f.color)
+		} else if f.w > 0 && f.h > 0 {
+			rect := image.Rect(
+				int(float64(f.x)*scale), int(float64(f.y)*scale),
+				int(float64(f.x+f.w)*scale), int(float64(f.y+f.h)*scale))
+			draw.Draw(canvas, rect, &image.Uniform{f.color}, image.Point{}, draw.Src)
+		}
+	}
+	for _, st := range vecStrokes {
+		pw := maxInt(1, int(float64(st.width)*scale))
+		for i := 1; i < len(st.pts); i++ {
+			tmp.drawLineAA(
+				int(float64(st.pts[i-1].x)*scale), int(float64(st.pts[i-1].y)*scale),
+				int(float64(st.pts[i].x)*scale), int(float64(st.pts[i].y)*scale),
+				st.color, pw)
 		}
 	}
 
