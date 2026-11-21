@@ -370,3 +370,19 @@ picture-strip 25.5、gear 20.9、45541 slide08 97（OLE 缩略图是矢量 WMF
 tdf149551_Pyramid 8.1 与 hprocess9 4.9（同 cached-dsp 路径）、
 vertical-box-list 7.9、Segmented_Cycle 7.3（饼楔+弧箭头族）、
 aptia 6.9（真实 deck）、activex_picture 6.8。
+
+6x. **r162–r163 第二批新语料修复（语料均值 4.59→3.19，中位 0.99）**：
+(1) `<dgm:bg>` 的 schemeClr 解析（BulletTimeline 的奶油面板 = accent4
+lumMod 20%/lumOff 80%，此前只认 srgbClr）——Bullet_Timeline_one_Event
+**61.43→0.30**；cached-drawing 与引擎两条路径都在 reader 侧用主题表解析。
+(2) bList2 族（snake-rows **29.43→3.27**）：白圆角卡蛇形网格，子标签黑
+色 bullet 行在上、父标签灰色页脚带，淡圆骑在带右端；实测 16:9 帧
+（卡宽 22.7%、沟 3.8%、行距 53.3%）。
+(3) list1 单节点形（vertical-box-list **7.91→1.96**）：宽卡 70% 帧宽、
+47% 帧高居中，白标签垂直居中在卡左内缩处；多行梯子保持 r116 外观
+（linear-rule-vert 复测 3.22 无回退）。
+剩余榜首（已归因）：picture-strip 25.5 / gear 20.9（条带与齿轮的图形
+复刻）、45541 三件套 16.0（OLE 缩略图矢量 WMF 渲染器）、backgrounds
+12.9（纹理重采样家族）、tdf149551_Pyramid 8.1（cached-dsp 颜色是导出
+伪影——card1 写 lt1 纯白而 Office 画 accent 蓝，Office 实时重绘即时
+生效，缓存路径存在结构上限）。
