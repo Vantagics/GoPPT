@@ -73,6 +73,11 @@ type SmartArtModel struct {
 	// the labels — the continuous-block-process deck's look, measured off
 	// its Office export.
 	ContBlocks bool
+	// MultiDir marks loTypeId "cycle7" (the multidirectional cycle): nodes
+	// as rounded cards on a ring with straight double-headed arrows between
+	// adjacent neighbours — the multidirectional deck's look, measured off
+	// its Office export.
+	MultiDir bool
 	// CenterHub marks loTypeId "radial3" (the diverging radial cycle): one
 	// big hub circle carrying its own label, satellites overlapping its rim
 	// — the center-cycle deck's look, measured off its Office export.
@@ -145,6 +150,7 @@ func parseSmartArtModel(data []byte) (*SmartArtModel, error) {
 	model.ProcessTwoBox = strings.HasPrefix(loType, "process")
 	model.ContBlocks = strings.HasPrefix(loType, "hProcess9")
 	model.CenterHub = strings.HasPrefix(loType, "radial3")
+	model.MultiDir = strings.HasPrefix(loType, "cycle7")
 	model.Pyramid = strings.HasPrefix(loType, "pyramid1")
 	// hList1 is the horizontal bullet list: its cards flow left to right
 	// (fill-color-list's three side-by-side header+body cards), so it must

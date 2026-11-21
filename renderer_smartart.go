@@ -125,6 +125,10 @@ func (r *renderer) renderSmartArt(model *SmartArtModel, x, y, w, h int) {
 		r.smartArtCenterHub(nodes, model.Colorful, face, x, y, w, h)
 		return
 	}
+	if model.MultiDir {
+		r.smartArtMultiDir(nodes, model.Colorful, model.AccentARGB, face, x, y, w, h)
+		return
+	}
 	if model.Process {
 		if model.ProcessTwoBox {
 			r.smartArtTwoBox(nodes, model.Colorful, face, x, y, w, h)
@@ -189,8 +193,8 @@ func (r *renderer) smartArtPyramid(nodes []*SmartArtNode, colorful bool, face fo
 		if textW < w*12/100 {
 			textW = w * 12 / 100
 		}
-		_, lines := r.smartArtFitFace(node.Text, textW, levelH*80/100)
-		r.smartArtDrawLines(lines, face, black, image.Rect(cx-textW/2, y0, cx+textW/2, y1))
+		fitFace, lines := r.smartArtFitFace(node.Text, textW, levelH*80/100)
+		r.smartArtDrawLines(lines, fitFace, black, image.Rect(cx-textW/2, y0, cx+textW/2, y1))
 	}
 }
 
@@ -262,8 +266,8 @@ func (r *renderer) smartArtContBlocks(nodes []*SmartArtNode, colorful bool, acce
 		} {
 			r.drawLineAA(ln[0], ln[1], ln[2], ln[3], white, 1)
 		}
-		_, lines := r.smartArtFitFace(node.Text, cardW-cardW*16/100, cardY1-cardY0-cardY0/10)
-		r.smartArtDrawLines(lines, face, white, image.Rect(cx0, cardY0, cx0+cardW, cardY1))
+		fitFace, lines := r.smartArtFitFace(node.Text, cardW-cardW*16/100, cardY1-cardY0-cardY0/10)
+		r.smartArtDrawLines(lines, fitFace, white, image.Rect(cx0, cardY0, cx0+cardW, cardY1))
 	}
 }
 
@@ -303,14 +307,102 @@ func (r *renderer) smartArtCenterHub(nodes []*SmartArtNode, colorful bool, face 
 		r.fillEllipseAA(int(ncx)-satD/2, int(ncy)-satD/2, satD, satD, fc)
 		// the white halo separating satellite from hub in the Office export
 		r.drawEllipseAA(int(ncx)-satD/2, int(ncy)-satD/2, satD, satD, color.RGBA{R: 255, G: 255, B: 255, A: 255}, 2)
-		_, lines := r.smartArtFitFace(kid.Text, satD-satD*16/100, satD*70/100)
-		r.smartArtDrawLines(lines, face, color.RGBA{A: 255}, image.Rect(int(ncx)-satD/2, int(ncy)-satD/2, int(ncx)+satD/2, int(ncy)+satD/2))
+		fitFace, lines := r.smartArtFitFace(kid.Text, satD-satD*16/100, satD*70/100)
+		r.smartArtDrawLines(lines, fitFace, color.RGBA{A: 255}, image.Rect(int(ncx)-satD/2, int(ncy)-satD/2, int(ncx)+satD/2, int(ncy)+satD/2))
 	}
 	// hub label last, so satellites that overlap text stay beneath it
-	_, lines := r.smartArtFitFace(hub.Text, hubD-hubD*24/100, hubD*56/100)
-	hf := NewFont()
-	hf.Size = maxInt(12, minInt(64, hubD*10/100))
-	r.smartArtDrawLines(lines, r.getFace(hf), color.RGBA{A: 255}, image.Rect(cx-hubD/2, cy-hubD/2, cx+hubD/2, cy+hubD/2))
+	fitFace, lines := r.smartArtFitFace(hub.Text, hubD-hubD*24/100, hubD*56/100)
+	r.smartArtDrawLines(lines, fitFace, color.RGBA{A: 255}, image.Rect(cx-hubD/2, cy-hubD/2, cx+hubD/2, cy+hubD/2))
+}
+
+
+// smartArtMultiDir draws the cycle7 family: rounded cards on a ring of
+// 120-degree-spaced positions with straight double-headed arrows joining
+// adjacent neighbours. Measured off the multidirectional deck's Office
+// export: each card reads ~34% of the frame width by ~22% of its height,
+// its centre sitting 29% of the frame width out from centre; the arrows
+// run between card centres trimmed to the card edges, in the light mix
+// the family's arrow style wears.
+func (r *renderer) smartArtMultiDir(nodes []*SmartArtNode, colorful bool, accentARGB string, face font.Face, x, y, w, h int) {
+	n := len(nodes)
+	if n == 0 || w < 8 || h < 8 {
+		return
+	}
+	cardW := w * 34 / 100
+	cardH := h * 248 / 1000
+	// the ring is an ellipse: 28.5% of the frame width horizontally, 36.2%
+	// of the frame height vertically (the Office export's card centres)
+	ringRX := float64(w) * 0.285
+	ringRY := float64(h) * 0.362
+	accent := smartArtSlot(0, colorful)
+	if accentARGB != "" {
+		accent = argbToRGBA(Color{ARGB: accentARGB})
+	}
+	arrow := smartArtBodyMix(accent, 0.45)
+	centres := make([]image.Point, n)
+	for i := 0; i < n; i++ {
+		var px, py float64
+		if n == 3 {
+			// the Office triangle is not an even 3-gon: the bottom cards sit
+			// lower than 120-degree spacing puts them (measured: top card
+			// centre at 49% of the frame width, 12% of its height; bottom
+			// cards at 21%/78% and 78%/85%)
+			switch i {
+			case 0:
+				px, py = 0.492, 0.123
+			case 1:
+				px, py = 0.777, 0.847
+			default:
+				px, py = 0.207, 0.847
+			}
+		} else {
+			angle := -math.Pi/2 + 2*math.Pi*float64(i)/float64(n)
+			px = 0.5 + ringRX/float64(w)*math.Cos(angle)
+			py = 0.5 + ringRY/float64(h)*math.Sin(angle)
+		}
+		centres[i] = image.Point{
+			x + int(math.Round(px*float64(w))),
+			y + int(math.Round(py*float64(h))),
+		}
+	}
+	// double-headed straight arrows between adjacent cards
+	aw := maxInt(3, w*9/1600)
+	for i := 0; i < n; i++ {
+		j := (i + 1) % n
+		ax0, ay0 := float64(centres[i].X), float64(centres[i].Y)
+		ax1, ay1 := float64(centres[j].X), float64(centres[j].Y)
+		dx, dy := ax1-ax0, ay1-ay0
+		ln := math.Sqrt(dx*dx + dy*dy)
+		if ln < 1 {
+			continue
+		}
+		ux, uy := dx/ln, dy/ln
+		trim := float64(cardW) * 0.62
+		x0, y0 := ax0+ux*trim, ay0+uy*trim
+		x1, y1 := ax1-ux*trim, ay1-uy*trim
+		r.drawLineAA(int(x0), int(y0), int(x1), int(y1), arrow, aw)
+		heads := [][4]float64{{x0, y0, ux, uy}, {x1, y1, -ux, -uy}}
+		for _, hd := range heads {
+			hx, hy := hd[0], hd[1]
+			dxu, dyu := hd[2], hd[3]
+			hLen := float64(aw) * 3.6
+			hW := float64(aw) * 2.6
+			// head base perpendicular
+			px, py := -dyu, dxu
+			tip := [2]float64{hx - dxu*hLen, hy - dyu*hLen}
+			l := [2]float64{hx + px*hW/2, hy + py*hW/2}
+			rr := [2]float64{hx - px*hW/2, hy - py*hW/2}
+			r.fillPolygon([]fpoint{{hx, hy}, {tip[0], tip[1]}, {l[0], l[1]}}, arrow)
+			r.fillPolygon([]fpoint{{hx, hy}, {tip[0], tip[1]}, {rr[0], rr[1]}}, arrow)
+		}
+	}
+	// cards on top of the arrows
+	for i, node := range nodes {
+		c0 := centres[i]
+		r.fillRoundedRect(c0.X-cardW/2, c0.Y-cardH/2, cardW, cardH, cardW*10/100, accent)
+		fitFace, lines := r.smartArtFitFace(node.Text, cardW-cardW*14/100, cardH*76/100)
+		r.smartArtDrawLines(lines, fitFace, color.RGBA{A: 255}, image.Rect(c0.X-cardW/2, c0.Y-cardH/2, c0.X+cardW/2, c0.Y+cardH/2))
+	}
 }
 
 // flattenSmartArtTop unwraps a single empty root wrapper the tree may carry.
