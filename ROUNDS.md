@@ -345,3 +345,11 @@ center-cycle 12.6/multidirectional 11.7/Segmented_Cycle 7.3（cycle 变体）、
 EXTTEXTOUT 的通用矢量渲染器缺失）、tdf149551_Pyramid 8.1（同 cached-dsp
 路径）、hprocess9 4.9（cached-dsp 路径丢箭头与首卡——引擎族只救无
 缓存的 deck）。
+
+6u. **r159 custGeom 多子路径 even-odd 填充（slide-sections 18.92→3.15）**：
+Numbered-disc 模板的圆盘把数字咬口画成同一 <a:path> 里的独立闭合子路
+径——旧渲染逐子路径独立填充（并集），咬口被盖住；Office 按奇偶规则填
+充多子路径 custGeom。fillPolygonEvenOdd 逐扫描线统计全部子路径的交点、
+成对成段，嵌套子路径无论绕向都成孔；单子路径走原快速路径，r147 的
+subPathNoFill 玻璃区在填充前照旧跳过。回归测试：嵌套双矩形——环填
+充、中心为孔。语料均值 5.04→4.80。
