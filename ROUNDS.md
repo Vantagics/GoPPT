@@ -353,3 +353,20 @@ Numbered-disc 模板的圆盘把数字咬口画成同一 <a:path> 里的独立�
 成对成段，嵌套子路径无论绕向都成孔；单子路径走原快速路径，r147 的
 subPathNoFill 玻璃区在填充前照旧跳过。回归测试：嵌套双矩形——环填
 充、中心为孔。语料均值 5.04→4.80。
+
+6v. **r160/r161 cycle 变体族**：radial3（center-cycle 12.56→6.90）——
+通用 cycle 环在 n=1 时 d=2R·sin(π/1)=0 全空白；radial3 本就是独立族：
+大 hub 圆（短边 52%）自携标签，卫星圆 26% 骑在 hub 边缘（中心 0.96R，
+120° 间隔，白色 halo），卫星半透明叠绘让交叠区像 Office 的同色叠加变
+深。cycle7（multidirectional 11.69→3.05）——圆角卡+直的双头箭头；
+Office 的三角不是等分 3-gon：底卡在 21%/78% 与 78%/85%（实测），
+n=3 用实测表位、其余走椭圆环；卡色用 deck accent1 盖章（r115 机制）
+而非引擎调色板；标签白色按 fitted 字号。语料均值 4.80→4.59。
+
+6w. **r161 后剩余榜首（全部已归因）**：BulletTimeline 61.4（2024 布局
+族）、snake-rows 29.4（bList2 的 cached-dsp 渲染丢首卡与箭头）、
+picture-strip 25.5、gear 20.9、45541 slide08 97（OLE 缩略图是矢量 WMF
+通用渲染器缺失）、backgrounds 12.9（纹理重采样家族=项 7）、
+tdf149551_Pyramid 8.1 与 hprocess9 4.9（同 cached-dsp 路径）、
+vertical-box-list 7.9、Segmented_Cycle 7.3（饼楔+弧箭头族）、
+aptia 6.9（真实 deck）、activex_picture 6.8。
