@@ -113,6 +113,14 @@ func (r *renderer) renderSmartArt(model *SmartArtModel, x, y, w, h int) {
 	}
 	nodes := flattenSmartArtTop(model.Root.Children)
 	face := r.getFace(NewFont())
+	if model.Pyramid {
+		r.smartArtPyramid(nodes, model.Colorful, face, x, y, w, h)
+		return
+	}
+	if model.ContBlocks {
+		r.smartArtContBlocks(nodes, model.Colorful, model.AccentARGB, face, x, y, w, h)
+		return
+	}
 	if model.Process {
 		if model.ProcessTwoBox {
 			r.smartArtTwoBox(nodes, model.Colorful, face, x, y, w, h)
@@ -138,6 +146,120 @@ func (r *renderer) renderSmartArt(model *SmartArtModel, x, y, w, h int) {
 		r.smartArtSnake(nodes, model.Colorful, model.Process, model.RTLSnake, face, x, y, w, h)
 	default:
 		r.smartArtLin(nodes, model.Colorful, model.Process, model.Vert, model.CardList, face, x, y, w, h)
+	}
+}
+
+// smartArtPyramid draws the pyramid1 family: N levels stacked under one apex,
+// each level a trapezoid whose half-width grows linearly from the apex to the
+// base (the triangle's own slope), the label in black centred inside the band.
+// Measured off the pyramid1 decks' Office exports: the pyramid spans ~14%..
+// 86% of the frame height, the base ~±33% of frame width around centre, and
+// the levels cut the pyramid at equal heights.
+func (r *renderer) smartArtPyramid(nodes []*SmartArtNode, colorful bool, face font.Face, x, y, w, h int) {
+	leaves := smartArtLeaves(nodes)
+	n := len(leaves)
+	if n == 0 || w < 4 || h < 4 {
+		return
+	}
+	apexY := y + h*8/100
+	baseY := y + h*92/100
+	cx := x + w/2
+	baseHalf := w * 497 / 1000
+	slope := float64(baseHalf) / float64(baseY-apexY)
+	black := color.RGBA{A: 255}
+	levelH := (baseY - apexY) / n
+	for i, node := range leaves {
+		y0 := apexY + i*levelH
+		y1 := y0 + levelH
+		hw0 := int(float64(y0-apexY) * slope)
+		hw1 := int(float64(y1-apexY) * slope)
+		// one level: a trapezoid (triangle when hw0 == 0)
+		r.fillPolygon([]fpoint{
+			{float64(cx - hw0), float64(y0)}, {float64(cx + hw0), float64(y0)},
+			{float64(cx + hw1), float64(y1)}, {float64(cx - hw1), float64(y1)},
+		}, smartArtSlot(i, colorful))
+		// label: black, wrapped to the level's interior width, centred at
+		// the band's vertical middle
+		cy := (y0 + y1) / 2
+		textW := 2 * int(float64(cy-apexY)*slope) - w*8/100
+		if textW < w*12/100 {
+			textW = w * 12 / 100
+		}
+		_, lines := r.smartArtFitFace(node.Text, textW, levelH*80/100)
+		r.smartArtDrawLines(lines, face, black, image.Rect(cx-textW/2, y0, cx+textW/2, y1))
+	}
+}
+
+// smartArtContBlocks draws the hProcess9 family: one light arrow silhouette
+// (a body bar carrying a triangular head) behind N dark rounded cards, each
+// with a white border and its white label. Measured off the
+// continuous-block-process deck's Office export: the body bar runs
+// 21%..66% of the frame at 36%..66% height, the head triangle rises from
+// 57% to a tip at 85% centred on the body's middle, and the cards sit at
+// 39%..65% height spread across 17%..83% of the width.
+func (r *renderer) smartArtContBlocks(nodes []*SmartArtNode, colorful bool, accentARGB string, face font.Face, x, y, w, h int) {
+	leaves := smartArtLeaves(nodes)
+	n := len(leaves)
+	if n == 0 || w < 8 || h < 8 {
+		return
+	}
+	accent := smartArtSlot(0, false)
+	if colorful {
+		accent = smartArtSlot(0, true)
+	}
+	if accentARGB != "" {
+		accent = argbToRGBA(Color{ARGB: accentARGB})
+	}
+	tint := color.RGBA{
+		R: uint8((int(accent.R) + 255*3) / 4),
+		G: uint8((int(accent.G) + 255*3) / 4),
+		B: uint8((int(accent.B) + 255*3) / 4),
+		A: 255,
+	}
+	// Office measurements sit on the canvas; the frame is 16.7%..83.3% of
+	// it horizontally and 20.4%..79.6% vertically, so the canvas fractions
+	// convert to frame fractions as (c-a)/b. The head's tip and bottom edge
+	// land past the frame (the diagram overflows it, Office renders it
+	// unclipped) — drawn anyway.
+	bodyY0 := y + h*264/1000
+	bodyY1 := y + h*770/1000
+	bodyX0 := x + w*65/1000
+	bodyX1 := x + w*785/1000
+	tipX := x + w*1025/1000
+	tipY := y + h*525/1000
+	headTop := y + h*69/1000
+	headBot := y + h*1038/1000
+	cy := tipY
+	// body bar
+	r.fillRectFast(image.Rect(bodyX0, bodyY0, bodyX1, bodyY1), tint)
+	// head triangle
+	r.fillPolygon([]fpoint{
+		{float64(bodyX1), float64(headTop)}, {float64(tipX), float64(cy)}, {float64(bodyX1), float64(headBot)},
+	}, tint)
+	// the cards, evenly spread across 17%..83% of the frame
+	spanX0 := x + w*5/1000
+	spanX1 := x + w*995/1000
+	cardY0 := y + h*314/1000
+	cardY1 := y + h*752/1000
+	gap := (spanX1 - spanX0) * 6 / 100
+	cardW := (spanX1 - spanX0 - gap*(n-1)) / n
+	white := color.RGBA{R: 255, G: 255, B: 255, A: 255}
+	for i, node := range leaves {
+		cx0 := spanX0 + i*(cardW+gap)
+		r.fillRoundedRect(cx0, cardY0, cardW, cardY1-cardY0, cardW*12/100, accent)
+		// white border, one pixel wide — the Office cards carry a hairline.
+		// Drawn as four inset lines: the renderer has no stroked-round-rect
+		// helper and the border reads the same at this width.
+		for _, ln := range [4][4]int{
+			{cx0 + 1, cardY0 + 1, cx0 + cardW - 1, cardY0 + 1},
+			{cx0 + 1, cardY1 - 1, cx0 + cardW - 1, cardY1 - 1},
+			{cx0 + 1, cardY0 + 1, cx0 + 1, cardY1 - 1},
+			{cx0 + cardW - 1, cardY0 + 1, cx0 + cardW - 1, cardY1 - 1},
+		} {
+			r.drawLineAA(ln[0], ln[1], ln[2], ln[3], white, 1)
+		}
+		_, lines := r.smartArtFitFace(node.Text, cardW-cardW*16/100, cardY1-cardY0-cardY0/10)
+		r.smartArtDrawLines(lines, face, white, image.Rect(cx0, cardY0, cx0+cardW, cardY1))
 	}
 }
 

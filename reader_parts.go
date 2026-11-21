@@ -300,6 +300,15 @@ func (r *PPTXReader) readPresentation(zr *zip.Reader, pres *Presentation) ([]str
 						// This is the numeric ID, not the relationship ID
 					}
 				}
+			case "defaultTextStyle":
+				// The outermost rung of the text ladder. Shapes that are not
+				// placeholders inherit nothing from a master or layout, so
+				// PowerPoint styles them from this table; skipping it left
+				// such text on library defaults (45541's centred 24pt yellow
+				// subtitle blocks rendered left-aligned and differently
+				// sized). Same field-for-field reading the master txStyles
+				// levels use.
+				r.parseDefaultTextStyles(decoder, pres)
 			}
 		}
 	}
@@ -317,6 +326,99 @@ func (r *PPTXReader) readPresentation(zr *zip.Reader, pres *Presentation) ([]str
 	}
 
 	return slideRelIDs, nil
+}
+
+// parseDefaultTextStyles reads presentation.xml's <p:defaultTextStyle>: the
+// level table shapes without a placeholder chain are styled from. The element
+// is consumed through its end, so the caller's loop resumes after it.
+func (r *PPTXReader) parseDefaultTextStyles(decoder *xml.Decoder, pres *Presentation) {
+	var cur *masterLevelStyle
+	inDefRPr := false
+	inSolidFill := false
+
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return
+		}
+		switch t := token.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "lvl1pPr", "lvl2pPr", "lvl3pPr", "lvl4pPr", "lvl5pPr",
+				"lvl6pPr", "lvl7pPr", "lvl8pPr", "lvl9pPr":
+				lvl := int(t.Name.Local[3] - '0')
+				cur = &masterLevelStyle{}
+				pres.defaultTextLevels[lvl] = cur
+				// algn/marL/indent are attributes of the level element itself,
+				// same grammar as a master txStyles level.
+				p := NewParagraph()
+				applyPPrAttrs(p, t.Attr)
+				cur.align = string(p.alignment.Horizontal)
+				cur.marL = p.alignment.MarginLeft
+				cur.indent = p.alignment.Indent
+			case "defRPr":
+				inDefRPr = true
+				if cur == nil {
+					continue
+				}
+				for _, attr := range t.Attr {
+					switch attr.Name.Local {
+					case "sz":
+						if v, err := strconv.Atoi(attr.Value); err == nil {
+							cur.size = v / 100
+						}
+					case "b":
+						cur.bold = attr.Value == "1" || attr.Value == "true"
+					case "i":
+						cur.italic = attr.Value == "1" || attr.Value == "true"
+					case "cap":
+						cur.capAll = attr.Value == "all"
+					}
+				}
+			case "latin":
+				if inDefRPr && cur != nil {
+					if n := typefaceOf(pres, t.Attr); n != "" {
+						cur.fontName = n
+					}
+				}
+			case "solidFill":
+				inSolidFill = true
+			case "gradFill":
+				// A default level can colour its text with a gradient; the
+				// model is a solid, so the first stop rides on.
+			case "srgbClr":
+				if inSolidFill && cur != nil {
+					for _, attr := range t.Attr {
+						if attr.Name.Local == "val" {
+							cur.color = NewColor("FF" + attr.Value)
+						}
+					}
+				}
+			case "schemeClr":
+				if inSolidFill && cur != nil && pres != nil && pres.themeColors != nil {
+					for _, attr := range t.Attr {
+						if attr.Name.Local == "val" {
+							if argb, ok := pres.themeColors[attr.Value]; ok && argb != "" {
+								cur.color = NewColor(argb)
+							}
+						}
+					}
+				}
+			}
+		case xml.EndElement:
+			switch t.Name.Local {
+			case "defRPr":
+				inDefRPr = false
+			case "solidFill", "gradFill":
+				inSolidFill = false
+			case "lvl1pPr", "lvl2pPr", "lvl3pPr", "lvl4pPr", "lvl5pPr",
+				"lvl6pPr", "lvl7pPr", "lvl8pPr", "lvl9pPr":
+				cur = nil
+			case "defaultTextStyle":
+				return
+			}
+		}
+	}
 }
 
 // --- Theme Colors ---
@@ -823,20 +925,37 @@ func applyColorOps(c Color, ops []themeColorOp) Color {
 			}
 			r, g, b := hlsToRGB(h, l, s)
 			c = Color{ARGB: fmtARGB(uint8(clamp01(r)*255+0.5), uint8(clamp01(g)*255+0.5), uint8(clamp01(b)*255+0.5))}
-		case "alphaOff", "alphaMod":
-			a := float64(c.GetAlpha()) / 255.0
-			if o.op == "alphaOff" {
-				a += o.val
-			} else {
-				a *= o.val
+			case "alphaOff", "alphaMod":
+				a := float64(c.GetAlpha()) / 255.0
+				if o.op == "alphaOff" {
+					a += o.val
+				} else {
+					a *= o.val
+				}
+				if a < 0 {
+					a = 0
+				} else if a > 1 {
+					a = 1
+				}
+				c = Color{ARGB: colorHex(uint8(a*255+0.5)) + c.ARGB[2:]}
+			case "alpha":
+				// <a:alpha val="50000"> sets the opacity absolutely, unlike
+				// alphaMod which scales whatever the colour already had.
+				c = Color{ARGB: colorHex(uint8(clamp01(o.val)*255+0.5)) + c.ARGB[2:]}
+			case "gamma", "invGamma":
+				// Gamma correction on the channels: gamma lifts toward white
+				// (C^1/2.2), invGamma drives toward black (C^2.2). Backgrounds
+				// usually pair them around a shade/lumMod (45541's master:
+				// gamma → shade 46% → invGamma), where the two transfers
+				// sandwich the multiply and the pair largely cancels.
+				g := 1.0 / 2.2
+				if o.op == "invGamma" {
+					g = 2.2
+				}
+				ch := func(v float64) float64 { return math.Pow(v, g) }
+				r, g2, b := ch(float64(c.GetRed())/255), ch(float64(c.GetGreen())/255), ch(float64(c.GetBlue())/255)
+				c = Color{ARGB: colorHex(c.GetAlpha()) + fmtARGB(uint8(clamp01(r)*255+0.5), uint8(clamp01(g2)*255+0.5), uint8(clamp01(b)*255+0.5))[2:]}
 			}
-			if a < 0 {
-				a = 0
-			} else if a > 1 {
-				a = 1
-			}
-			c = Color{ARGB: colorHex(uint8(a*255+0.5)) + c.ARGB[2:]}
-		}
 	}
 	return c
 }

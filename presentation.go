@@ -66,6 +66,12 @@ type Presentation struct {
 	// used to render white here, because only the layout rung was read.
 	masterBackground *Fill
 	masterBgImage    *DrawingShape
+	// defaultTextLevels are presentation.xml's <p:defaultTextStyle> levels —
+	// the outermost rung of the text ladder. Shapes that are not placeholders
+	// have no master/layout style chain, and PowerPoint styles them from here
+	// (45541's subtitle blocks are 24pt Arial yellow and centred only because
+	// this table says so). Level 0 unused; 1..9 are lvl1pPr..lvl9pPr.
+	defaultTextLevels [10]*masterLevelStyle
 	// masterDecoShapes are the master's non-placeholder shapes — the colour
 	// bands, logos and footers PowerPoint draws on every slide of the deck,
 	// beneath anything the layout or the slide adds. Layouts are cached per

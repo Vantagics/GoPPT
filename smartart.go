@@ -68,6 +68,15 @@ type SmartArtModel struct {
 	// each node draws as a header box (blue, top-left) with a body box
 	// (pale, larger, bottom-right, overlapping) — the office layout.
 	ProcessTwoBox bool
+	// ContBlocks marks loTypeId "hProcess9" (the continuous block process):
+	// one light full-arrow silhouette behind N dark rounded cards carrying
+	// the labels — the continuous-block-process deck's look, measured off
+	// its Office export.
+	ContBlocks bool
+	// Pyramid marks loTypeId "pyramid1" (the basic pyramid): stacked
+	// trapezoids under one apex, each level's label in black centred
+	// inside its band — pyramid1 decks, measured off their Office exports.
+	Pyramid bool
 }
 
 // SmartArtNode is one content point of the model.
@@ -130,6 +139,8 @@ func parseSmartArtModel(data []byte) (*SmartArtModel, error) {
 	model.Colorful = colorful
 	model.Process = strings.Contains(loCat, "process")
 	model.ProcessTwoBox = strings.HasPrefix(loType, "process")
+	model.ContBlocks = strings.HasPrefix(loType, "hProcess9")
+	model.Pyramid = strings.HasPrefix(loType, "pyramid1")
 	// hList1 is the horizontal bullet list: its cards flow left to right
 	// (fill-color-list's three side-by-side header+body cards), so it must
 	// not take the vertical list route even though its loCatId is "list".

@@ -5182,6 +5182,12 @@ func (r *PPTXReader) applyLayoutInheritance(zr *zip.Reader, slide *Slide, rels [
 			}
 		}
 	}
+
+	// The outermost rung: shapes that are not placeholders style from
+	// presentation.xml's <p:defaultTextStyle>. Runs after the placeholder
+	// ladder so a placeholder that the ladder already styled is untouched
+	// anyway — this pass skips them outright.
+	applyDefaultTextStyles(slide.shapes, pres.defaultTextLevels)
 }
 
 // matchPlaceholderDef finds the definition a slide placeholder inherits from.
@@ -5357,6 +5363,79 @@ func applyPlaceholderFont(ph *PlaceholderShape, def *layoutPlaceholder) {
 	}
 }
 
+// applyDefaultTextStyles is the outermost rung of the ladder: shapes that are
+// not placeholders have no master/layout style chain, and PowerPoint styles
+// them from presentation.xml's <p:defaultTextStyle>. 45541's subtitle blocks
+// are 24pt Arial yellow and centred only because that table says so — reading
+// none of it left them left-aligned at library defaults. Everything here is a
+// fallback: a paragraph or run that already carries a value keeps it.
+//
+// The rung reaches only shapes the placeholder ladder never touches, so the
+// r154 law (a ladder-resolved font name stays inherited, never baked) is not
+// in play — but a default level that resolves through a theme alias (+mn-lt)
+// still stays off the run, for the same Office-binding reason r154 kept it.
+func applyDefaultTextStyles(shapes []Shape, levels [10]*masterLevelStyle) {
+	any := false
+	for _, s := range levels {
+		if s != nil {
+			any = true
+			break
+		}
+	}
+	if !any {
+		return
+	}
+	for _, sh := range shapes {
+		rt, ok := sh.(*RichTextShape)
+		if !ok {
+			continue
+		}
+		if _, isPH := sh.(*PlaceholderShape); isPH {
+			continue
+		}
+		for _, para := range rt.paragraphs {
+			level := 1
+			if para.alignment != nil && para.alignment.Level > 0 {
+				level = para.alignment.Level + 1
+			}
+			if level < 1 || level > 9 {
+				level = 1
+			}
+			s := levels[level]
+			if s == nil {
+				s = levels[1]
+			}
+			if s == nil {
+				continue
+			}
+			if para.alignment == nil {
+				para.alignment = NewAlignment()
+			}
+			if para.alignment.Horizontal == "" && s.align != "" {
+				para.alignment.Horizontal = HorizontalAlignment(s.align)
+			}
+			for _, el := range para.elements {
+				tr, ok := el.(*TextRun)
+				if !ok || tr.font == nil {
+					continue
+				}
+				// The Set markers separate "the run said so" from the
+				// constructor's defaults (NewFont pins 10pt Calibri), the
+				// same law the placeholder ladder's rungs follow.
+				if !tr.font.runSizeSet && s.size > 0 {
+					tr.font.Size = s.size
+				}
+				if !tr.font.runColorSet && s.color.ARGB != "" {
+					tr.font.Color = s.color
+				}
+				if !tr.font.fontNameSet && s.fontName != "" && !strings.HasPrefix(s.fontName, "+") {
+					tr.font.Name = s.fontName
+				}
+			}
+		}
+	}
+}
+
 // masterLevelStyle is one <a:lvlNpPr> of a slide master's <p:titleStyle>,
 // <p:bodyStyle> or <p:otherStyle>.
 //
@@ -5403,6 +5482,7 @@ type masterLevelStyle struct {
 	buStartAt int
 	buNone    bool
 }
+
 
 // masterTextStyles is a slide master's <p:txStyles>, indexed by outline level
 // 1..9: title is <p:titleStyle>, body <p:bodyStyle>, other <p:otherStyle>.
@@ -6854,6 +6934,16 @@ func (r *PPTXReader) parseLayoutBackground(data []byte, rels []xmlRelForRead, zr
 				if inBgPr {
 					inSolidFill = true
 				}
+			case "gradFill":
+				// A <p:bgPr> background fill may be a gradient (45541's
+				// masters: bg1 → bg1 shade 46% through the clrMap). The
+				// helper consumes tokens through the fill's end element, so
+				// this loop continues after it.
+				if inBgPr {
+					if f := r.parseBgGradFill(decoder, pres); f != nil {
+						return f, nil
+					}
+				}
 			case "blipFill":
 				if inBgPr {
 					inBlipFill = true
@@ -6949,4 +7039,208 @@ func (r *PPTXReader) parseLayoutBackground(data []byte, rels []xmlRelForRead, zr
 		}
 	}
 	return nil, nil
+}
+
+// parseBgGradFill consumes an <a:gradFill> inside a <p:bg><p:bgPr> and returns
+// the fill it declares. The decoder must sit on the gradFill start element;
+// tokens are read through the matching end, so the caller's own loop resumes
+// cleanly afterwards.
+//
+// Every stop's colour is resolved against the presentation's active theme
+// table. At master parse time the master's <p:clrMap> has already been folded
+// into that table (remapClrMap), so a bg1 stop lands on whatever slot the
+// master mapped it to — 45541's blue canvas is clrMap bg1="dk2" over the
+// theme's #0066CC dk2, shade 46% at the far end.
+func (r *PPTXReader) parseBgGradFill(decoder *xml.Decoder, pres *Presentation) *Fill {
+	var stops []GradStop
+	angle := 0
+	path := ""
+	var fillTo, tileTo [4]int
+
+	inGsLst := false
+	var curStop *GradStop
+	var curOps []themeColorOp
+	// The colour element inside the current stop: "" none, "srgb" or "scheme".
+	// Its transforms (tint/shade/lum*/sat*/alpha/gamma/invGamma) arrive as
+	// child elements after it, so the colour is finalised on the colour's end
+	// element, and the stop on the gs's.
+	colorKind := ""
+	schemeName := ""
+	srgbVal := ""
+
+	resolve := func(kind, srgb, scheme string, ops []themeColorOp) (Color, bool) {
+		switch kind {
+		case "srgb":
+			return applyColorOps(NewColor("FF"+srgb), ops), true
+		case "scheme":
+			if pres != nil && pres.themeColors != nil {
+				if argb, ok := pres.themeColors[scheme]; ok && argb != "" {
+					return applyColorOps(NewColor(argb), ops), true
+				}
+			}
+			if scheme == "bg1" {
+				return applyColorOps(ColorWhite, ops), true
+			}
+		}
+		return Color{}, false
+	}
+
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			break
+		}
+		switch t := token.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "gsLst":
+				inGsLst = true
+			case "gs":
+				if inGsLst {
+					pos := 0
+					for _, attr := range t.Attr {
+						if attr.Name.Local == "pos" {
+							if v, err := strconv.Atoi(attr.Value); err == nil {
+								pos = v
+							}
+						}
+					}
+					st := GradStop{Pos: pos}
+					curStop = &st
+					curOps = nil
+					colorKind, srgbVal, schemeName = "", "", ""
+				}
+			case "lin":
+				for _, attr := range t.Attr {
+					if attr.Name.Local == "ang" {
+						if v, err := strconv.Atoi(attr.Value); err == nil {
+							angle = v / 60000
+						}
+					}
+				}
+			case "path":
+				for _, attr := range t.Attr {
+					if attr.Name.Local == "path" {
+						path = attr.Value
+					}
+				}
+			case "fillToRect":
+				fillTo = pctRectOf(t)
+			case "tileRect":
+				tileTo = pctRectOf(t)
+			case "srgbClr":
+				if curStop != nil {
+					colorKind, srgbVal, schemeName = "srgb", "", ""
+					for _, attr := range t.Attr {
+						if attr.Name.Local == "val" {
+							srgbVal = attr.Value
+						}
+					}
+				}
+			case "schemeClr":
+				if curStop != nil {
+					colorKind, srgbVal, schemeName = "scheme", "", ""
+					for _, attr := range t.Attr {
+						if attr.Name.Local == "val" {
+							schemeName = attr.Value
+						}
+					}
+				}
+			case "prstClr":
+				if curStop != nil {
+					// A preset colour (red/green/...): rare in backgrounds,
+					// but a named stop still beats a dropped one.
+					colorKind, srgbVal, schemeName = "srgb", "", ""
+					for _, attr := range t.Attr {
+						if attr.Name.Local == "val" {
+							srgbVal = prstColorHex(attr.Value)
+						}
+					}
+				}
+			case "tint", "shade", "lumMod", "lumOff", "satMod", "hueMod",
+				"hueOff", "satOff", "alphaMod", "alphaOff", "alpha":
+				if curStop != nil && colorKind != "" {
+					if v, ok := intAttrValue(t, "val"); ok {
+						curOps = append(curOps, themeColorOp{op: t.Name.Local, val: float64(v) / 100000.0})
+					}
+				}
+			case "gamma", "invGamma":
+				// Value-less transfers, encoded as ops with no fraction.
+				if curStop != nil && colorKind != "" {
+					curOps = append(curOps, themeColorOp{op: t.Name.Local})
+				}
+			}
+		case xml.EndElement:
+			switch t.Name.Local {
+			case "srgbClr", "schemeClr", "prstClr":
+				if curStop != nil && colorKind != "" {
+					if c, ok := resolve(colorKind, srgbVal, schemeName, curOps); ok {
+						curStop.Color = c
+					}
+				}
+				colorKind = ""
+			case "gs":
+				if curStop != nil {
+					// A stop whose colour never resolved (a scheme name with
+					// no theme table) still occupies the vector; keep it so
+					// the stop count stays truthful.
+					stops = append(stops, *curStop)
+					curStop = nil
+					curOps = nil
+				}
+			case "gsLst":
+				inGsLst = false
+			case "gradFill":
+				if len(stops) == 0 {
+					return nil
+				}
+				f := NewFill()
+				f.SetGradientStops(stops, angle, path, fillTo, tileTo)
+				return f
+			}
+		}
+	}
+	return nil
+}
+
+// pctRectOf reads the l/t/r/b percentages of a <a:fillToRect>/<a:tileRect>.
+func pctRectOf(t xml.StartElement) [4]int {
+	var out [4]int
+	for _, attr := range t.Attr {
+		v, err := strconv.Atoi(attr.Value)
+		if err != nil {
+			continue
+		}
+		switch attr.Name.Local {
+		case "l":
+			out[0] = v
+		case "t":
+			out[1] = v
+		case "r":
+			out[2] = v
+		case "b":
+			out[3] = v
+		}
+	}
+	return out
+}
+
+// prstColorHex maps the DrawingML preset colour names a background stop might
+// name to their RGB values.
+func prstColorHex(name string) string {
+	switch name {
+	case "red":
+		return "FF0000"
+	case "green":
+		return "008000"
+	case "blue":
+		return "0000FF"
+	case "white":
+		return "FFFFFF"
+	case "black":
+		return "000000"
+	case "yellow":
+		return "FFFF00"
+	}
+	return "000000"
 }
