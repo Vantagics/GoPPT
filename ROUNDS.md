@@ -386,3 +386,18 @@ lumMod 20%/lumOff 80%，此前只认 srgbClr）——Bullet_Timeline_one_Event
 12.9（纹理重采样家族）、tdf149551_Pyramid 8.1（cached-dsp 颜色是导出
 伪影——card1 写 lt1 纯白而 Office 画 accent 蓝，Office 实时重绘即时
 生效，缓存路径存在结构上限）。
+
+6y. **r164–r165 第三批（语料均值 3.19→2.65，中位 0.99，40/68 <2%）**：
+(1) 预设几何 **gear9/gear6/circularArrow/leftCircularArrow**（此前掉进
+默认矩形填充画出灰色团块）：gearPolygon 体圆 74% + 梯形齿（基 30%/尖
+20% 齿距），drawCircularArrow 按 adj3/adj4（60000 度分度，顺时针，
+end<start 逆时针，leftCircularArrow 绕竖轴镜像）画填充环段 + 三角头
+——粗折线描边在每个接缝毛边；齿标签黑色居中（dsp fontRef lt1 被
+Office 图表配色重映射为深色，txBody anchorCtr 让文本块居中）。
+tdf149551_SmartArt_Gear **20.87→5.1**。
+(2) **PictureStrips 族**（picture-strip **25.49→4.71**）：白底蓝框矩形
+叠行 + 黑色大标签，前缀条带 glyph 按导出的四个黑色块重建（顶带、斜带、
+内角三角、厚底条），行号在白色袋内。
+剩余榜首：45541 三件套 16.0（OLE 矢量 WMF）、backgrounds 12.9（纹理
+重采样）、tdf149551_Pyramid 8.1（cached-dsp 颜色伪影）、center-cycle
+6.98（hub 标签几何）、aptia 6.9（真实 deck）。
