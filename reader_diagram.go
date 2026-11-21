@@ -381,7 +381,52 @@ func (r *PPTXReader) parseDiagramDrawing(data []byte, rels []xmlRelForRead, zr *
 	g.childOffX, g.childOffY = 0, 0
 	g.childExtX, g.childExtY = frameCX, frameCY
 	g.width, g.height = frameCX, frameCY
+
 	return g
+}
+
+// smartArtNodeTextsInOrder lists the non-empty node labels of a data part in
+// document order — the sequence the drawing's content shapes follow.
+func smartArtNodeTextsInOrder(data []byte) []string {
+	var out []string
+	seg := data
+	for {
+		i := bytes.Index(seg, []byte("<dgm:pt "))
+		if i < 0 {
+			break
+		}
+		seg = seg[i:]
+		end := bytes.Index(seg, []byte("</dgm:pt>"))
+		if end < 0 {
+			break
+		}
+		body := seg[:end]
+		// text runs inside the point's own <dgm:t> body only
+		if t := bytes.Index(body, []byte("<dgm:t>")); t >= 0 {
+			tb := body[t:]
+			if te := bytes.Index(tb, []byte("</dgm:t>")); te >= 0 {
+				var parts []string
+				rest := tb[:te]
+				for {
+					a := bytes.Index(rest, []byte("<a:t>"))
+					if a < 0 {
+						break
+					}
+					b := bytes.Index(rest[a:], []byte("</a:t>"))
+					if b < 0 {
+						break
+					}
+					parts = append(parts, string(rest[a+5:a+b]))
+					rest = rest[a+b+6:]
+				}
+				if txt := strings.Join(parts, ""); txt != "" {
+					out = append(out, txt)
+				}
+			}
+		}
+		seg = seg[end:]
+	}
+	return out
 }
 
 // parseRelsBytes parses a relationships file that is already in memory: the

@@ -1853,6 +1853,28 @@ func (r *renderer) renderAutoShape(s *AutoShape) {
 				}
 			}
 
+			// The gear presets' cached drawings name their label colour
+			// through the dsp style's fontRef lt1 — white — while Office's
+			// diagram colour machinery re-maps it to the dark label colour
+			// the gears show. The gear bodies are white, so white labels
+			// vanish; draw them in the near-black the Office export shows.
+			gearLabel := strings.HasPrefix(string(s.shapeType), "gear")
+			if gearLabel {
+				for _, para := range s.paragraphs {
+					// the txBody's anchorCtr="1" centres the text block over
+					// the gear box, whatever the paragraph's algn says
+					if para.alignment == nil {
+						para.alignment = NewAlignment()
+					}
+					para.alignment.Horizontal = HorizontalCenter
+					for _, el := range para.elements {
+						if tr, ok := el.(*TextRun); ok && tr.font != nil &&
+							tr.font.Color.ARGB == "FFFFFFFF" {
+							tr.font.Color = Color{ARGB: "FF2E2E2E"}
+						}
+					}
+				}
+			}
 			// Horizontal overflow: shrink font when wrapped lines still
 			// exceed the text area width due to font metric differences.
 			// Apply the same 3% tolerance used by wrapRunLine.
@@ -2251,9 +2273,120 @@ func (r *renderer) renderAutoShapeFill(s *AutoShape, x, y, w, h int) {
 		} else {
 			r.fillPolygonGradient(pts, rect, s.fill)
 		}
+	case "gear9", "gear6", "gear4":
+		teeth := 9
+		switch s.shapeType {
+		case "gear6":
+			teeth = 6
+		case "gear4":
+			teeth = 4
+		}
+		pts := gearPolygon(float64(x)+float64(w)/2, float64(y)+float64(h)/2,
+			math.Min(float64(w), float64(h))/2, teeth, s.shapeType == "gear6")
+		if s.fill.Type == FillSolid {
+			r.fillPolygonAA(pts, fc)
+		} else {
+			r.fillPolygonGradient(pts, rect, s.fill)
+		}
+	case "circularArrow", "leftCircularArrow":
+		drawCircularArrow(r, float64(x)+float64(w)/2, float64(y)+float64(h)/2,
+			math.Min(float64(w), float64(h))/2, s.adjustValues, s.shapeType == "leftCircularArrow", fc)
 	default:
 		r.renderFill(s.fill, rect)
 	}
+}
+
+// gearPolygon builds a gear-wheel outline: a body circle with trapezoid
+// teeth evenly spaced around it (the OOXML gear9/gear6 presets). rot flips
+// the tooth phase for gear6, whose teeth sit between gear9's.
+func gearPolygon(cx, cy, outerR float64, teeth int, rot bool) []fpoint {
+	bodyR := outerR * 0.74
+	step := 2 * math.Pi / float64(teeth)
+	phase := 0.0
+	if rot {
+		phase = step / 2
+	}
+	baseHalf := step * 0.30
+	tipHalf := step * 0.20
+	var pts []fpoint
+	arcSeg := 6
+	for k := 0; k < teeth; k++ {
+		baseA := phase + float64(k)*step
+		// body arc from the previous tooth's trailing base to this tooth's
+		// leading base
+		a0 := baseA - step + baseHalf
+		a1 := baseA - baseHalf
+		for i := 0; i <= arcSeg; i++ {
+			a := a0 + (a1-a0)*float64(i)/float64(arcSeg)
+			pts = append(pts, fpoint{cx + bodyR*math.Cos(a), cy + bodyR*math.Sin(a)})
+		}
+		// this tooth: outer-radius tip centred on baseA
+		pts = append(pts,
+			fpoint{cx + outerR*math.Cos(baseA-tipHalf), cy + outerR*math.Sin(baseA-tipHalf)},
+			fpoint{cx + outerR*math.Cos(baseA+tipHalf), cy + outerR*math.Sin(baseA+tipHalf)})
+	}
+	return pts
+}
+
+// drawCircularArrow renders the circularArrow preset: a thick arc stroke on
+// the ring centreline with a triangular head at the sweep's end. adj3/adj4
+// carry the sweep's start/end in 60000ths of a degree (OOXML clockwise);
+// when the end precedes the start the sweep runs counterclockwise.
+func drawCircularArrow(r *renderer, cx, cy, outerR float64, adj map[string]int, mirrored bool, fc color.RGBA) {
+	start := 180.0
+	end := 330.0
+	if v, ok := adj["adj3"]; ok {
+		start = float64(v) / 60000.0
+	}
+	if v, ok := adj["adj4"]; ok {
+		end = float64(v) / 60000.0
+	}
+	if mirrored {
+		// leftCircularArrow mirrors the sweep about the vertical axis:
+		// OOXML angle a becomes 180°−a.
+		start, end = 180-end, 180-start
+	}
+	toRad := math.Pi / 180
+	thick := outerR * 0.26
+	innerR := outerR - thick
+	headLen := thick * 1.6
+	// the sweep runs from start toward end along OOXML clockwise (the y-down
+	// screen coordinates make sin(+a) clockwise); end < start unwinds it
+	dir := 1.0
+	if end < start {
+		dir = -1.0
+	}
+	headDeg := headLen / outerR / toRad * dir
+	endBody := end - headDeg
+	// the ring segment as one polygon: outer arc forward, inner arc back —
+	// a filled ring edge beats a thick polyline stroke, whose short segments
+	// fringe at every joint
+	seg := 48
+	pts := make([]fpoint, 0, seg*2+4)
+	for i := 0; i <= seg; i++ {
+		a := (start + (endBody-start)*float64(i)/float64(seg)) * toRad
+		pts = append(pts, fpoint{cx + outerR*math.Cos(a), cy + outerR*math.Sin(a)})
+	}
+	// the head: tip on the outer radius at the end angle, wings across the
+	// ring at the head base
+	tipX := cx + outerR*math.Cos(end*toRad)
+	tipY := cy + outerR*math.Sin(end*toRad)
+	perp := end*toRad + math.Pi/2
+	wing1X := cx + rcWing(outerR, innerR)*math.Cos(endBody*toRad) + thick*0.95*math.Cos(perp)
+	wing1Y := cy + rcWing(outerR, innerR)*math.Sin(endBody*toRad) + thick*0.95*math.Sin(perp)
+	wing2X := cx + rcWing(outerR, innerR)*math.Cos(endBody*toRad) - thick*0.95*math.Cos(perp)
+	wing2Y := cy + rcWing(outerR, innerR)*math.Sin(endBody*toRad) - thick*0.95*math.Sin(perp)
+	r.fillPolygon([]fpoint{{tipX, tipY}, {wing1X, wing1Y}, {wing2X, wing2Y}}, fc)
+	for i := seg; i >= 0; i-- {
+		a := (start + (endBody-start)*float64(i)/float64(seg)) * toRad
+		pts = append(pts, fpoint{cx + innerR*math.Cos(a), cy + innerR*math.Sin(a)})
+	}
+	r.fillPolygonAA(pts, fc)
+}
+
+// rcWing is the head wings' radius: the ring's centreline.
+func rcWing(outerR, innerR float64) float64 {
+	return (outerR + innerR) / 2
 }
 
 // roundedRectOutlinePoints samples the stroke centreline of a roundRect
@@ -2502,6 +2635,44 @@ func (r *renderer) renderAutoShapeBorder(s *AutoShape, x, y, w, h int) {
 		}
 		for _, d := range details {
 			r.strokeOpenPath(d, bc, pw, false)
+		}
+	case "gear9", "gear6", "gear4", "circularArrow", "leftCircularArrow":
+		teeth := 9
+		switch s.shapeType {
+		case "gear6":
+			teeth = 6
+		case "gear4":
+			teeth = 4
+		}
+		switch {
+		case s.shapeType == "circularArrow" || s.shapeType == "leftCircularArrow":
+			// the arc's centreline: adj3→adj4 at the ring's middle radius
+			start, end := 180.0, 330.0
+			if v, ok := s.adjustValues["adj3"]; ok {
+				start = float64(v) / 60000.0
+			}
+			if v, ok := s.adjustValues["adj4"]; ok {
+				end = float64(v) / 60000.0
+			}
+			if s.shapeType == "leftCircularArrow" {
+				start, end = 180-end, 180-start
+			}
+			toRad := math.Pi / 180
+			rc := math.Min(float64(w), float64(h))/2 - math.Min(float64(w), float64(h))*0.13
+			ccx, ccy := float64(x)+float64(w)/2, float64(y)+float64(h)/2
+			for i := 0; i <= 48; i++ {
+				a0 := (start + (end-start)*float64(i-1)/48.0) * toRad
+				a1 := (start + (end-start)*float64(i)/48.0) * toRad
+				if i == 0 {
+					a0 = a1
+				}
+				r.drawLineAA(int(ccx+rc*math.Cos(a0)), int(ccy+rc*math.Sin(a0)),
+					int(ccx+rc*math.Cos(a1)), int(ccy+rc*math.Sin(a1)), bc, pw)
+			}
+		default:
+			pts := gearPolygon(float64(x)+float64(w)/2, float64(y)+float64(h)/2,
+				math.Min(float64(w), float64(h))/2, teeth, s.shapeType == "gear6")
+			r.drawPolygon(pts, bc, pw)
 		}
 	default:
 		r.drawRectBorder(image.Rect(x, y, x+w, y+h), bc, pw, s.border.Style)
