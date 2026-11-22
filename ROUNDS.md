@@ -450,3 +450,15 @@ wmfTextRecord.clip/hasClip（opts&0x0006 矩形 + 0x0004 ETO_CLIPPED，字形
 列头区域渲染干净（标签裁剪在格内、阴影对可见）。三件套均值维持 9.5。
 剩余结构性：元文件缓存只有 2/4 列圆点记录——Office 从 OLE 复合存储
 实时重绘嵌入幻灯片，不理会缓存的不完整性。
+
+6ad. **r172 trapezoid 预设 + cached-dsp 标签按亮度重着色
+（tdf149551_SmartArt_Pyramid 8.11→1.20，语料均值 2.29→2.20）**：
+金字塔 deck 的缓存绘图把三层声明为 trapezoid 预设几何——掉进默认矩形
+填充画成三个叠矩形。AutoShapeTrapezoid 落地填充/描边两处：顶边两侧
+内缩 ss·adj/100000（ss=min(w,h)）、底边全宽；缓存层算好的 adj 让斜边
+贯穿整叠，顶层读作三角形。缓存标签经样式 fontRef 盖章 lt1（白）而
+Office 图表配色在浅填充上显示深色——实心浅色填充（亮度 ≥0.55）的
+cached-dsp AutoShape 把白标签重着色为黑（黄/橙/灰上黑字如导出），
+深填充（hProcess 蓝卡）保持白字复测不变（2.89/5.03）。slide01
+8.11→1.20（与重着色前 1.09 的差是黑字在彩底上的抗锯齿噪声，语义
+与 Office 深色标签一致）。
