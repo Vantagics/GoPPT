@@ -10494,11 +10494,12 @@ type wmfPen struct {
 // the object table. wmfTextRecord is one ExtTextOut with the GDI state it
 // played under.
 type wmfFont struct {
-	face    string
-	height  int16 // logical units; negative = em size
-	weight  uint16
-	italic  bool
-	charset byte // 2 = SYMBOL_CHARSET: bytes map to U+F000+byte
+	face       string
+	height     int16 // logical units; negative = em size
+	weight     uint16
+	italic     bool
+	charset    byte  // 2 = SYMBOL_CHARSET: bytes map to U+F000+byte
+	escapement int16 // baseline angle in 0.1° units: 900 = text runs upward
 }
 
 type wmfTextRecord struct {
@@ -10509,6 +10510,11 @@ type wmfTextRecord struct {
 	col     color.RGBA
 	align   uint16
 	centerH bool // TA_CENTER
+	// clip, when hasClip, is the ExtTextOut options rectangle in device
+	// pixels: ETO_CLIPPED draws only what fits inside it (the OLE header
+	// labels draw wide but their cells show only the first characters).
+	clip    [4]int
+	hasClip bool
 }
 
 func decodeWMFDIB(data []byte, fc *FontCache) image.Image {
@@ -10545,6 +10551,16 @@ func decodeWMFDIB(data []byte, fc *FontCache) image.Image {
 	}
 	var vecFills []vecFill
 	var vecStrokes []vecStroke
+	// ops records the fills/strokes/texts in GDI play order: the OLE previews
+	// draw their header text BEFORE the white body rectangles that clip it,
+	// so z-order between vectors and text matters.
+	type vecOp struct {
+		kind  int // 0 fill, 1 stroke, 2 text
+		fill  vecFill
+		stoke vecStroke
+		text  wmfTextRecord
+	}
+	var vecOps []vecOp
 	// GDI state the text records need: the object table (fonts at the slots
 	// creates fill, SelectObject picks by index), the current font, the text
 	// colour and the text alignment.
@@ -10687,6 +10703,7 @@ func decodeWMFDIB(data []byte, fc *FontCache) image.Image {
 						x: xLeft - orgX, y: yTop - orgY,
 						w: xRight - xLeft, h: yBot - yTop, color: fc,
 					})
+					vecOps = append(vecOps, vecOp{kind: 0, fill: vecFills[len(vecFills)-1]})
 				}
 				if curPenStyle != 5 {
 					vecStrokes = append(vecStrokes, vecStroke{
@@ -10720,11 +10737,13 @@ func decodeWMFDIB(data []byte, fc *FontCache) image.Image {
 							x: xDest - orgX, y: yDest - orgY, w: width, h: height,
 							color: color.RGBA{R: 255, G: 255, B: 255, A: 255},
 						})
+						vecOps = append(vecOps, vecOp{kind: 0, fill: vecFills[len(vecFills)-1]})
 					case 0x00000042: // BLACKNESS
 						vecFills = append(vecFills, vecFill{
 							x: xDest - orgX, y: yDest - orgY, w: width, h: height,
 							color: color.RGBA{A: 255},
 						})
+						vecOps = append(vecOps, vecOp{kind: 0, fill: vecFills[len(vecFills)-1]})
 					default:
 						// BS_DIBPATTERN/BS_PATTERN brushes carry their colour
 						// in the pattern DIB, which the walker does not
@@ -10736,11 +10755,13 @@ func decodeWMFDIB(data []byte, fc *FontCache) image.Image {
 								x: xDest - orgX, y: yDest - orgY, w: width, h: height,
 								color: rop2FillColour(rop2, color.RGBA{R: 255, G: 255, B: 255, A: 255}),
 							})
+							vecOps = append(vecOps, vecOp{kind: 0, fill: vecFills[len(vecFills)-1]})
 						} else if curBrushStyle != 1 {
 							vecFills = append(vecFills, vecFill{
 								x: xDest - orgX, y: yDest - orgY, w: width, h: height,
 								color: rop2FillColour(rop2, curBrushColor),
 							})
+							vecOps = append(vecOps, vecOp{kind: 0, fill: vecFills[len(vecFills)-1]})
 						}
 					}
 				}
@@ -10824,10 +10845,11 @@ func decodeWMFDIB(data []byte, fc *FontCache) image.Image {
 			if recBytes >= 6+18 {
 				p := pos + 6
 				f := &wmfFont{
-					height:  int16(uint16(data[p]) | uint16(data[p+1])<<8),
-					weight:  uint16(data[p+8]) | uint16(data[p+9])<<8,
-					italic:  data[p+10] != 0,
-					charset: data[p+13],
+					height:     int16(uint16(data[p]) | uint16(data[p+1])<<8),
+					escapement: int16(uint16(data[p+4]) | uint16(data[p+5])<<8),
+					weight:     uint16(data[p+8]) | uint16(data[p+9])<<8,
+					italic:     data[p+10] != 0,
+					charset:    data[p+13],
 				}
 				if face := data[p+18 : p+50]; recBytes >= 6+50 {
 					if i := bytes.IndexByte(face, 0); i >= 0 {
@@ -10922,8 +10944,17 @@ func decodeWMFDIB(data []byte, fc *FontCache) image.Image {
 				count := int(int16(uint16(data[p+4]) | uint16(data[p+5])<<8))
 				opts := uint16(data[p+6]) | uint16(data[p+7])<<8
 				strOff := 8
+				var clip [4]int
+				hasClip := false
 				if opts&0x0006 != 0 {
+					// the rectangle (l, t, r, b) sits between the options
+					// word and the string; ETO_CLIPPED draws only what fits
 					strOff = 16
+					hasClip = true
+					clip[0] = int(int16(uint16(data[p+8]) | uint16(data[p+9])<<8))
+					clip[1] = int(int16(uint16(data[p+10]) | uint16(data[p+11])<<8))
+					clip[2] = int(int16(uint16(data[p+12]) | uint16(data[p+13])<<8))
+					clip[3] = int(int16(uint16(data[p+14]) | uint16(data[p+15])<<8))
 				}
 				if count > 0 && p+strOff+count <= pos+recBytes {
 					raw := data[p+strOff : p+strOff+count]
@@ -10941,7 +10972,9 @@ func decodeWMFDIB(data []byte, fc *FontCache) image.Image {
 						col:     textColor,
 						align:   textAlign,
 						centerH: textAlign&0x06 == 0x06,
+						clip:    clip, hasClip: hasClip && opts&0x0004 != 0,
 					})
+					vecOps = append(vecOps, vecOp{kind: 2, text: texts[len(texts)-1]})
 				}
 			}
 		}
@@ -11016,20 +11049,35 @@ func decodeWMFDIB(data []byte, fc *FontCache) image.Image {
 		}
 	}
 
-	// Draw vector fills then strokes: the OLE preview's table is a pile of
-	// RECTANGLE/PATBLT fills with pen outlines, played in GDI order.
-	// A throwaway renderer bound to the canvas reuses the library's
-	// antialiased polygon and line painters; the metafile walker has no
-	// renderer of its own.
+	// Draw the vector primitives and texts in GDI play order — the OLE
+	// preview's header text draws BEFORE the white body rectangles that
+	// clip it, so z-order between vectors and text matters. A throwaway
+	// renderer bound to the canvas reuses the library's antialiased
+	// polygon and line painters.
 	tmp := (&renderer{img: canvas}).subRenderer(canvas)
-	for _, f := range vecFills {
-		if f.pts != nil {
-			tmp.fillPolygonAA(f.pts, f.color)
-		} else if f.w > 0 && f.h > 0 {
-			rect := image.Rect(
-				int(float64(f.x)*scale), int(float64(f.y)*scale),
-				int(float64(f.x+f.w)*scale), int(float64(f.y+f.h)*scale))
-			draw.Draw(canvas, rect, &image.Uniform{f.color}, image.Point{}, draw.Src)
+	for _, op := range vecOps {
+		switch op.kind {
+		case 0:
+			f := op.fill
+			if f.pts != nil {
+				tmp.fillPolygonAA(f.pts, f.color)
+			} else if f.w > 0 && f.h > 0 {
+				rect := image.Rect(
+					int(float64(f.x)*scale), int(float64(f.y)*scale),
+					int(float64(f.x+f.w)*scale), int(float64(f.y+f.h)*scale))
+				draw.Draw(canvas, rect, &image.Uniform{f.color}, image.Point{}, draw.Src)
+			}
+		case 2:
+			t := op.text
+			tx := int(float64(t.x) * scale)
+			ty := int(float64(t.y) * scale)
+			if t.hasClip {
+				t.clip = [4]int{
+					int(float64(t.clip[0]) * scale), int(float64(t.clip[1]) * scale),
+					int(float64(t.clip[2]) * scale), int(float64(t.clip[3]) * scale),
+				}
+			}
+			drawWMFTextRecord(canvas, tx, ty, t, scale, fc)
 		}
 	}
 	for _, st := range vecStrokes {
@@ -11040,13 +11088,6 @@ func decodeWMFDIB(data []byte, fc *FontCache) image.Image {
 				int(float64(st.pts[i].x)*scale), int(float64(st.pts[i].y)*scale),
 				st.color, pw)
 		}
-	}
-
-	// Draw text
-	for _, t := range texts {
-		tx := int(float64(t.x) * scale)
-		ty := int(float64(t.y) * scale)
-		drawWMFTextRecord(canvas, tx, ty, t, scale, fc)
 	}
 
 	return canvas
@@ -11111,6 +11152,38 @@ func drawWMFTextRecord(canvas *image.RGBA, x, y int, t wmfTextRecord, scale floa
 	dotY := y
 	if t.align&0x18 == 0 {
 		dotY += face.Metrics().Ascent.Ceil()
+	}
+	// Escapement 900/2700: the run is vertical — the OLE table previews
+	// rotate their column headers into the narrow header cells, each glyph
+	// upright and stacked downward from the anchor (TA_TOP: y is the top of
+	// the first glyph box). Office's export shows exactly this: "F", "u",
+	// "l", "l" stacked in each header cell.
+	if f.escapement%1800 == 900 || f.escapement%1800 == -900 ||
+		f.escapement%1800 == 2700 || f.escapement%1800 == -2700 {
+		mh := face.Metrics().Height.Ceil()
+		if mh <= 0 {
+			mh = int(sizePx) + 4
+		}
+		var clipRect image.Rectangle
+		if t.hasClip {
+			clipRect = image.Rect(t.clip[0], t.clip[1], t.clip[2], t.clip[3])
+		}
+		// top-anchored stack: the first glyph box opens at dotY
+		for _, r := range []rune(text) {
+			wa, _ := face.GlyphAdvance(r)
+			d.Dot = fixed.P(x-wa.Ceil()/2, dotY+face.Metrics().Ascent.Ceil())
+			dr, mask, mp, _, gok := d.Face.Glyph(d.Dot, r)
+			if gok && !dr.Empty() {
+				if t.hasClip {
+					dr = dr.Intersect(clipRect)
+				}
+				if !dr.Empty() {
+					draw.DrawMask(canvas, dr, d.Src, image.Point{}, mask, mp, draw.Over)
+				}
+			}
+			dotY += mh
+		}
+		return
 	}
 	d.Dot = fixed.P(x, dotY)
 	if t.centerH {
