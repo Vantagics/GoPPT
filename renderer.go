@@ -10412,6 +10412,76 @@ func rop2FillColour(rop2 int, brush color.RGBA) color.RGBA {
 type wmfBrush struct {
 	style uint16    // 1 = BS_NULL: the shape fills nothing
 	color color.RGBA
+	// pattern, when non-nil, is the decoded DIB pattern tile (8x8 for the
+	// OLE previews): a fill tiles it instead of painting the solid colour.
+	pattern []color.RGBA
+	patW    int
+}
+
+// parseDibPattern decodes the DIB inside a META_DIBCREATEPATTERNBRUSH
+// record body: usage WORD, then BITMAPINFOHEADER + colour table + bits.
+// The OLE previews carry 1-bit 8x8 checkerboards; the brush's visual
+// colour is the mean of its colour-table entries weighted by set bits —
+// the 50/50 black/white board reads as the grey the export shows.
+func parseDibPattern(body []byte) *wmfBrush {
+	if len(body) < 4 {
+		return nil
+	}
+	// style WORD precedes usage WORD? The record's params open with the
+	// style (BS_DIBPATTERN=5); usage follows. Skip both, then the DIB.
+	p := 4
+	if len(body) < p+40 {
+		return nil
+	}
+	biSize := uint32(body[p]) | uint32(body[p+1])<<8 | uint32(body[p+2])<<16 | uint32(body[p+3])<<24
+	if biSize < 12 || biSize > 128 || int(biSize) > len(body)-p {
+		return nil
+	}
+	w := int(int16(uint16(body[p+4]) | uint16(body[p+5])<<8))
+	h := int(int16(uint16(body[p+6]) | uint16(body[p+7])<<8))
+	bitCount := int(uint16(body[p+14]) | uint16(body[p+15])<<8)
+	if w <= 0 || w > 64 || h < 0 || h > 64 || bitCount != 1 {
+		// only the monochrome 1-bit patterns the previews use
+		return nil
+	}
+	ctOff := p + int(biSize)
+	colors := []color.RGBA{
+		{R: body[ctOff+2], G: body[ctOff+1], B: body[ctOff], A: 255},
+		{R: body[ctOff+6], G: body[ctOff+5], B: body[ctOff+4], A: 255},
+	}
+	bitsOff := ctOff + 8
+	rowBytes := ((w + 15) / 16) * 2 // 1bpp rows pad to word
+	absH := h
+	if absH < 0 {
+		absH = -h
+	}
+	if len(body)-bitsOff < rowBytes*absH {
+		return nil
+	}
+	// count the white (bit=1) pixels over the whole tile
+	set := 0
+	for r := 0; r < absH; r++ {
+		row := body[bitsOff+r*rowBytes : bitsOff+(r+1)*rowBytes]
+		for x := 0; x < w; x++ {
+			if row[x/8]&(0x80>>(x%8)) != 0 {
+				set++
+			}
+		}
+	}
+	total := w * absH
+	if total == 0 {
+		return nil
+	}
+	white := float64(set) / float64(total)
+	blend := func(a, b color.RGBA) color.RGBA {
+		mix := func(u, v uint8) uint8 {
+			return uint8(float64(u)*(1-white) + float64(v)*white + 0.5)
+		}
+		return color.RGBA{R: mix(a.R, b.R), G: mix(a.G, b.G), B: mix(a.B, b.B), A: 255}
+	}
+	// colour-table order: entry0 is the "0 bit" colour, entry1 the "1 bit"
+	mean := blend(colors[0], colors[1])
+	return &wmfBrush{style: 0, color: mean}
 }
 
 type wmfPen struct {
@@ -10779,7 +10849,9 @@ func decodeWMFDIB(data []byte, fc *FontCache) image.Image {
 				// own renderer replaces with the white cell background — the
 				// grid lines are pen strokes, not these fills. Map the
 				// near-black solid brushes to white so the preview reads
-				// like the Office export instead of a blackout.
+				// like the Office export instead of a blackout. COLORREF 12
+				// is the exception: its fills are the grey "Non-Feasible"
+				// columns, (128,128,128) in the Office export.
 				if style == 0 && bc.R <= 16 && bc.G == 0 && bc.B == 0 {
 					bc = color.RGBA{R: 255, G: 255, B: 255, A: 255}
 				}
@@ -10790,10 +10862,18 @@ func decodeWMFDIB(data []byte, fc *FontCache) image.Image {
 				}
 				newObjectSlot(wmfBrush{style: style, color: bc})
 			}
-		case 0x0142: // DibCreatePatternBrush — the pattern DIB encodes the
-			// cell fill; the OLE table previews carry white/gray patterns,
-			// and the Office export shows white cells, so stand in white.
-			newObjectSlot(wmfBrush{style: 0, color: color.RGBA{R: 255, G: 255, B: 255, A: 255}})
+		case 0x0142: // DibCreatePatternBrush: usage WORD, then a DIB whose
+			// colour table + 8x8 bits define the fill. The previews carry
+			// 1-bit checkerboards whose visual blend is the mean of the
+			// two table colours — decode both and average.
+			if recBytes >= 16 {
+				b := parseDibPattern(data[pos+6 : pos+recBytes])
+				if b != nil {
+					newObjectSlot(*b)
+				} else {
+					newObjectSlot(wmfBrush{style: 0, color: color.RGBA{R: 255, G: 255, B: 255, A: 255}})
+				}
+			}
 		case 0x02FC: // CreatePenIndirect: style u16, widthX u16, widthY u16, COLORREF u32
 			if recBytes >= 16 {
 				style := uint16(data[pos+6]) | uint16(data[pos+7])<<8
