@@ -382,6 +382,31 @@ func (r *PPTXReader) parseDiagramDrawing(data []byte, rels []xmlRelForRead, zr *
 	g.childExtX, g.childExtY = frameCX, frameCY
 	g.width, g.height = frameCX, frameCY
 
+	// Cached drawings stamp their label colour through the style's fontRef
+	// (lt1 = white) regardless of the fill underneath; Office's diagram
+	// colour machinery re-maps it per style. Light fills need dark labels
+	// (the pyramid deck's black-on-yellow/orange/gray), dark fills keep
+	// white (the hProcess cards' blue). Recolor by fill luminance.
+	for _, s2 := range g.shapes {
+		a, ok := s2.(*AutoShape)
+		if !ok || a.fill == nil || a.fill.Type != FillSolid {
+			continue
+		}
+		c := a.fill.Color
+		lum := (0.299*float64(c.GetRed()) + 0.587*float64(c.GetGreen()) + 0.114*float64(c.GetBlue())) / 255.0
+		if lum < 0.55 {
+			continue
+		}
+		for _, para := range a.paragraphs {
+			for _, el := range para.elements {
+				if tr, ok := el.(*TextRun); ok && tr.font != nil &&
+					tr.font.Color.ARGB == "FFFFFFFF" {
+					tr.font.Color = ColorBlack
+				}
+			}
+		}
+	}
+
 	return g
 }
 

@@ -2215,6 +2215,13 @@ func (r *renderer) renderAutoShapeFill(s *AutoShape, x, y, w, h int) {
 		r.fillHeart(x, y, w, h, fc)
 	case AutoShapePlus:
 		r.fillPlus(x, y, w, h, fc)
+	case AutoShapeTrapezoid:
+		pts := trapezoidPoints(s, x, y, w, h)
+		if s.fill.Type == FillSolid {
+			r.fillPolygonAA(pts, fc)
+		} else {
+			r.fillPolygonGradient(pts, rect, s.fill)
+		}
 	case AutoShapeChevron:
 		r.fillChevron(x, y, w, h, fc)
 	case AutoShapeParallelogram:
@@ -2389,6 +2396,28 @@ func rcWing(outerR, innerR float64) float64 {
 	return (outerR + innerR) / 2
 }
 
+// trapezoidPoints builds the trapezoid preset outline: the top edge inset
+// ss*adj/100000 per side (ss = min(w, h)), the bottom edge full width. The
+// cached pyramid drawings' levels compute their adj so the side slants
+// continue through the stack, the top level reading adj≈75000 = a triangle.
+func trapezoidPoints(s *AutoShape, x, y, w, h int) []fpoint {
+	adj := 25000
+	if v, ok := s.adjustValues["adj"]; ok {
+		adj = v
+	}
+	ss := minInt(w, h)
+	inset := int(float64(ss) * float64(adj) / 100000.0)
+	if inset*2 > w {
+		inset = w / 2
+	}
+	return []fpoint{
+		{float64(x + inset), float64(y)},
+		{float64(x + w - inset), float64(y)},
+		{float64(x + w), float64(y + h)},
+		{float64(x), float64(y + h)},
+	}
+}
+
 // roundedRectOutlinePoints samples the stroke centreline of a roundRect
 // preset: four edges plus four quarter-arc corners, closed (the first point
 // repeated at the end). Consumers treat it as the pen trace of the shape's
@@ -2501,6 +2530,9 @@ func (r *renderer) renderAutoShapeBorder(s *AutoShape, x, y, w, h int) {
 		r.drawDiamond(x, y, w, h, bc, pw)
 	case AutoShapeFlowchartPreparation:
 		pts := flowChartPreparationPoints(x, y, w, h)
+		r.drawPolygon(pts, bc, pw)
+	case AutoShapeTrapezoid:
+		pts := trapezoidPoints(s, x, y, w, h)
 		r.drawPolygon(pts, bc, pw)
 	case AutoShapeChevron:
 		notch := w / 4
