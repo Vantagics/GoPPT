@@ -293,35 +293,62 @@ func (r *renderer) smartArtCenterHub(nodes []*SmartArtNode, colorful bool, face 
 		return
 	}
 	hub, kids := nodes[0], nodes[0].Children
-	_ = kids
 	short := minInt(w, h)
-	cx := x + w/2
-	cy := y + h/2
-	hubD := short * 52 / 100
-	satD := short * 26 / 100
+	// Office measurements on the square 3:2 frame: the hub reads 61% of
+	// the frame wide with its centre at 64% of the frame height (the
+	// diagram rides high, leaving the top arc for the first satellite),
+	// the satellites 30% of the frame, their centres on a 0.335-frame
+	// ring about the hub centre.
+	hubD := int(float64(short) * 0.61)
+	satD := int(float64(short) * 0.30)
+	hubCX := x + w/2
+	hubCY := y + int(float64(h)*0.64)
+	ringR := float64(short) * 0.335
 	slot := smartArtSlot(0, colorful)
-	// hub fill: the light mix the Office export shows
 	hubFill := smartArtBodyMix(slot, 0.45)
-	r.fillEllipseAA(cx-hubD/2, cy-hubD/2, hubD, hubD, hubFill)
-	// satellites at 120-degree spacing starting at the top
-	satR := float64(hubD) / 2 * 0.96
+	r.fillEllipseAA(hubCX-hubD/2, hubCY-hubD/2, hubD, hubD, hubFill)
+	// satellites: the 3-node triangle uses the measured positions — top
+	// centre (0.5, 0.205 frame) and the bottom pair at 0.716/0.275 x,
+	// 0.804 y — deeper than a 120-degree ring would put them; general n
+	// falls back to the even ring.
+	kids = kidsOf(kids)
 	for i, kid := range kids {
-		angle := -math.Pi/2 + 2*math.Pi*float64(i)/float64(maxInt(1, len(kids)))
-		ncx := float64(cx) + satR*math.Cos(angle)
-		ncy := float64(cy) + satR*math.Sin(angle)
+		var ncx, ncy float64
+		if len(kids) == 3 {
+			switch i {
+			case 0:
+				ncx, ncy = 0.5, 0.205
+			case 1:
+				ncx, ncy = 0.716, 0.804
+			default:
+				ncx, ncy = 0.275, 0.804
+			}
+		} else {
+			angle := -math.Pi/2 + 2*math.Pi*float64(i)/float64(maxInt(1, len(kids)))
+			ncx = 0.5 + ringR/float64(w)*math.Cos(angle)
+			ncy = 0.64 + ringR/float64(h)*math.Sin(angle)
+		}
+		ncxPx := x + int(ncx*float64(w))
+		ncyPx := y + int(ncy*float64(h))
 		fc := hubFill
-		// semi-transparent satellite: over the hub the overlap darkens the
-		// way Office's stacked same-hue fills read
 		fc.A = 200
-		r.fillEllipseAA(int(ncx)-satD/2, int(ncy)-satD/2, satD, satD, fc)
-		// the white halo separating satellite from hub in the Office export
-		r.drawEllipseAA(int(ncx)-satD/2, int(ncy)-satD/2, satD, satD, color.RGBA{R: 255, G: 255, B: 255, A: 255}, 2)
-		fitFace, lines := r.smartArtFitFace(kid.Text, satD-satD*16/100, satD*70/100)
-		r.smartArtDrawLines(lines, fitFace, color.RGBA{A: 255}, image.Rect(int(ncx)-satD/2, int(ncy)-satD/2, int(ncx)+satD/2, int(ncy)+satD/2))
+		r.fillEllipseAA(ncxPx-satD/2, ncyPx-satD/2, satD, satD, fc)
+		r.drawEllipseAA(ncxPx-satD/2, ncyPx-satD/2, satD, satD, color.RGBA{R: 255, G: 255, B: 255, A: 255}, 2)
+		fitFace, lines := r.smartArtFitFace(kid.Text, int(float64(satD)*0.7), int(float64(satD)*0.55))
+		r.smartArtDrawLines(lines, fitFace, color.RGBA{A: 255}, image.Rect(ncxPx-satD/2, ncyPx-satD/2, ncxPx+satD/2, ncyPx+satD/2))
 	}
 	// hub label last, so satellites that overlap text stay beneath it
-	fitFace, lines := r.smartArtFitFace(hub.Text, hubD-hubD*24/100, hubD*56/100)
-	r.smartArtDrawLines(lines, fitFace, color.RGBA{A: 255}, image.Rect(cx-hubD/2, cy-hubD/2, cx+hubD/2, cy+hubD/2))
+	fitFace, lines := r.smartArtFitFace(hub.Text, int(float64(hubD)*0.62), int(float64(hubD)*0.30))
+	r.smartArtDrawLines(lines, fitFace, color.RGBA{A: 255}, image.Rect(hubCX-hubD/2, hubCY-hubD/2, hubCX+hubD/2, hubCY+hubD/2))
+}
+
+// kidsOf flattens the hub's child list, unwrapping a single empty wrapper
+// the data model may carry between the hub and its satellites.
+func kidsOf(kids []*SmartArtNode) []*SmartArtNode {
+	if len(kids) == 1 && kids[0].Text == "" && len(kids[0].Children) > 0 {
+		return kids[0].Children
+	}
+	return kids
 }
 
 
