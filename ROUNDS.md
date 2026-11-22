@@ -413,3 +413,9 @@ CREATEPENINDIRECT/DIBCREATEPATTERNBRUSH/SELECTOBJECT）取色；META_SETROP2
 黑块，为剩余差距）；SETWINDOWORG 偏移、矩形角归一、PatBlt
 WHITENESS/BLACKNESS。图元经一次性 subRenderer 用库的抗锯齿填充/画线
 画在 metafile 画布上，置于既有 ExtTextOut 之下。
+
+6aa. **r167 白色格填充（45541 slide08 51→25，三件套 16→9.5，语料均值
+2.47）**：OLE 预览的格矩形声明近黑画刷色（COLORREF 0/3/4/12），Office
+自己的渲染器将其替换为白色格背景——格线是画笔描边而非这些填充。近黑
+实心画刷（R≤16 且 G=B=0）映射为白色后表格以白格 + 黑画笔网格 + 圆点 +
+标签完整呈现。剩余：列头 EXTTEXTOUT 的缩放/位置与 pattern 画刷的灰度。
