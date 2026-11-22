@@ -419,3 +419,16 @@ WHITENESS/BLACKNESS。图元经一次性 subRenderer 用库的抗锯齿填充/�
 自己的渲染器将其替换为白色格背景——格线是画笔描边而非这些填充。近黑
 实心画刷（R≤16 且 G=B=0）映射为白色后表格以白格 + 黑画笔网格 + 圆点 +
 标签完整呈现。剩余：列头 EXTTEXTOUT 的缩放/位置与 pattern 画刷的灰度。
+
+6ab. **生成侧全量回归 + aptia 归因（r169）**：rt→gen_office→gen_cmp 全量
+重跑（r159–r167 各机制修复之后）：**63/68 deck 0.00%**，非零集与 r158
+基线完全一致（activex_checkbox 0.25/picture 4.68/scrollbar 0.10/textbox
+0.06/numfmt 0.02，r158 前已存在）——**本会话各机制修复（even-odd、七个
+SmartArt 族、矢量 WMF、dgm:bg）无写入回退**。
+pattern DIB 解码落地（8×8 单色 checkerboard → 集合位加权均值）作为
+基础设施；灰色列的 COLORREF 12→灰(128) 映射实测净负（25.19→32.01，
+同一画刷兼画白色区），保持白色映射。45541 slide08 维持 25.19。
+aptia 6.91 归因：母版零 lnSpc、无 compatLnSpc，正文 **Levenim MT**
+（希伯来字体、行距度量特殊）——我们的 1.2em 默认节距 vs 字体自身度量
+= 行距漂移热图（每行累积下移）。属结构性家族（项 7；r153/r157 的
+行距 pin 实验均已覆盖且净负）。
