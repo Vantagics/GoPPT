@@ -10774,6 +10774,15 @@ func decodeWMFDIB(data []byte, fc *FontCache) image.Image {
 				style := uint16(data[pos+6]) | uint16(data[pos+7])<<8
 				cr := uint32(data[pos+8]) | uint32(data[pos+9])<<8 | uint32(data[pos+10])<<16 | uint32(data[pos+11])<<24
 				bc := color.RGBA{R: uint8(cr & 0xFF), G: uint8((cr >> 8) & 0xFF), B: uint8((cr >> 16) & 0xFF), A: 255}
+				// The OLE table previews declare their cell fills with
+				// near-black brush colours (COLORREF 0/3/4/12) that Office's
+				// own renderer replaces with the white cell background — the
+				// grid lines are pen strokes, not these fills. Map the
+				// near-black solid brushes to white so the preview reads
+				// like the Office export instead of a blackout.
+				if style == 0 && bc.R <= 16 && bc.G == 0 && bc.B == 0 {
+					bc = color.RGBA{R: 255, G: 255, B: 255, A: 255}
+				}
 				if os.Getenv("GOPPT_DEBUG_WMFVEC") != "" {
 					fmt.Fprintf(os.Stderr, "CREATEBRUSH style=%d color=%v", style, bc)
 					fmt.Fprintf(os.Stderr, " raw=% x", data[pos+6:pos+14])
