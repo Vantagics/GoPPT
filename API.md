@@ -267,6 +267,18 @@ shape.BaseShape.SetFill(ppt.NewFill().SetSolid(ppt.ColorYellow))
 | Arrows | `AutoShapeArrowRight/Left/Up/Down` |
 | Heart | `AutoShapeHeart` |
 | Lightning Bolt | `AutoShapeLightningBolt` |
+| Donut | `AutoShapeDonut` |
+| Block arc | `AutoShapeBlockArc` |
+| Pie | `AutoShapePie` |
+| Trapezoid | `AutoShapeTrapezoid` |
+| Frame | `AutoShapeFrame` |
+| Bevel | `AutoShapeBevel` |
+| Cube | `AutoShapeCube` |
+| Folded corner | `AutoShapeFoldedCorner` |
+| Plaque | `AutoShapePlaque` |
+| Minus / Equal | `AutoShapeMinus`, `AutoShapeMathEqual` |
+| Star (10/12/16/24/32 point) | `AutoShapeStar10`, `AutoShapeStar12`, `AutoShapeStar16`, `AutoShapeStar24`, `AutoShapeStar32` |
+| Flowchart decision | `AutoShapeFlowchartDecision` |
 
 Preset geometries are steered by adjustment values, which are written as
 `<a:avLst>` and are what a rounded rectangle's radius, an arrow's proportions,
@@ -282,6 +294,23 @@ round.SetAdjustValue("adj", 25000) // 25% of the preset's range
 callout := slide.CreateAutoShape()
 callout.SetAutoShapeType(ppt.AutoShapeCallout1)
 callout.SetAdjustValue("adj1", 60000).SetAdjustValue("adj2", 40000)
+```
+
+The sector-shaped presets take a thickness and a pair of angles. The
+thickness is a share of the shape's short side (`adj` for a donut, `adj3` for a
+block arc); the angles are in 60000ths of a degree and sweep clockwise from the
+positive x axis:
+
+```go
+ring := slide.CreateAutoShape()
+ring.SetAutoShapeType(ppt.AutoShapeDonut)
+ring.SetAdjustValue("adj", 25000) // ring thickness, 25% of the short side
+
+segment := slide.CreateAutoShape()
+segment.SetAutoShapeType(ppt.AutoShapeBlockArc)
+segment.SetAdjustValue("adj1", 10800000) // start angle, 180°
+segment.SetAdjustValue("adj2", 0)         // end angle, 0°
+segment.SetAdjustValue("adj3", 25000)    // ring thickness
 ```
 
 #### LineShape
@@ -1075,6 +1104,18 @@ shape.BaseShape.SetFill(ppt.NewFill().SetSolid(ppt.ColorYellow))
 | 箭头 | `AutoShapeArrowRight/Left/Up/Down` |
 | 心形 | `AutoShapeHeart` |
 | 闪电 | `AutoShapeLightningBolt` |
+| 圆环 | `AutoShapeDonut` |
+| 块弧 | `AutoShapeBlockArc` |
+| 扇形 | `AutoShapePie` |
+| 梯形 | `AutoShapeTrapezoid` |
+| 画框 | `AutoShapeFrame` |
+| 浮雕 | `AutoShapeBevel` |
+| 立方体 | `AutoShapeCube` |
+| 折角 | `AutoShapeFoldedCorner` |
+| 铭牌 | `AutoShapePlaque` |
+| 加号/等号 | `AutoShapeMinus`, `AutoShapeMathEqual` |
+| 星形（10/12/16/24/32 角） | `AutoShapeStar10`, `AutoShapeStar12`, `AutoShapeStar16`, `AutoShapeStar24`, `AutoShapeStar32` |
+| 流程图判定 | `AutoShapeFlowchartDecision` |
 
 预置几何由调整值（adjustment value）控制，它们写成 `<a:avLst>`，圆角矩形的半径、
 箭头的比例、chevron 的尖角、标注的尾巴本质上都是这个值。数值单位由该预置几何
@@ -1089,6 +1130,22 @@ round.SetAdjustValue("adj", 25000) // 该预置几何取值范围的 25%
 callout := slide.CreateAutoShape()
 callout.SetAutoShapeType(ppt.AutoShapeCallout1)
 callout.SetAdjustValue("adj1", 60000).SetAdjustValue("adj2", 40000)
+```
+
+扇形族的预设几何由「厚度」和「起止角度」控制。厚度是形状短边的一个比例
+（donut 用 `adj`，blockArc 用 `adj3`）；角度单位是 1/60000 度，自 x 轴正方向
+起顺时针扫过：
+
+```go
+ring := slide.CreateAutoShape()
+ring.SetAutoShapeType(ppt.AutoShapeDonut)
+ring.SetAdjustValue("adj", 25000) // 环厚，短边的 25%
+
+segment := slide.CreateAutoShape()
+segment.SetAutoShapeType(ppt.AutoShapeBlockArc)
+segment.SetAdjustValue("adj1", 10800000) // 起始角 180°
+segment.SetAdjustValue("adj2", 0)         // 结束角 0°
+segment.SetAdjustValue("adj3", 25000)    // 环厚
 ```
 
 #### 线条形状 (LineShape)

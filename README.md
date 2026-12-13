@@ -30,6 +30,7 @@ Run `go run ./cmd/chart_preview` to regenerate a sample render of every chart ty
 | OOXML construct | Read | Render | Notes |
 | --- | --- | --- | --- |
 | `p:sp` text box / autoshape | yes | yes | includes placeholder shapes |
+| preset geometry from ECMA-376 (`donut`, `blockArc`, `pie`, `trapezoid`, `mathMinus`, `mathEqual`, `lightningBolt`, `flowChartDecision`, `frame`, `bevel`, `cube`, `foldedCorner`, `plaque`, `star10`–`star32`) | yes | yes | the geometry comes from the standard's own guide formulas, and the tests pin it against the definitions: a path is filled with the even-odd rule, the separate paths of a bevel or a cube are shaded and painted one over the other, and the adjustments (`a:avLst`) drive the thickness, the angles and the proportions |
 | `p:pic` picture | yes | yes | PNG, JPEG, GIF, BMP, TIFF, SVG |
 | `p:pic` whose reference sits on the Microsoft SVG extension | yes | yes | the (a:blip) may carry no r:embed at all; the only reference is then the nested `asvg:svgBlip r:embed`. A raster reference on `a:blip` always wins over the SVG one, so a fallback bitmap is preferred when both are present |
 | `p:pic` containing SVG | yes | yes, for a documented subset | see *SVG pictures* below |
@@ -68,7 +69,7 @@ so the write side of the same constructs is stated separately:
 | --- | --- | --- | --- |
 | picture crop (`a:srcRect`) | yes | yes | on a `p:pic`, and on a `p:bg` background picture of a slide or a layout |
 | picture opacity (`a:alphaModFix`) | yes | yes | |
-| preset-geometry adjustments (`a:avLst`) | yes | yes | rounded rectangle radius, arrow proportions, connector knees, callout tails |
+| preset-geometry adjustments (`a:avLst`) | yes | yes | rounded rectangle radius, arrow proportions, connector knees, callout tails, donut and block-arc ring thickness, sector start and end angles, the slope of a trapezoid, the wall of a frame, the depth of a cube, the fold of a corner |
 | custom geometry (`a:custGeom`) | yes | yes | freeform shapes and freeform connectors, with their arrow ends |
 | arrow ends (`a:headEnd` / `a:tailEnd`) | yes | yes | on the shape's own `a:ln` |
 | placeholder `type` and `idx` | yes | yes | `type` is omitted when the placeholder has none, since `ST_PlaceholderType` has no empty value |
@@ -290,6 +291,7 @@ GoPPT 内置幻灯片渲染器，可将幻灯片导出为 PNG 图片，渲染效
 | OOXML 结构 | 读取 | 渲染 | 说明 |
 | --- | --- | --- | --- |
 | `p:sp` 文本框 / 自动形状 | 支持 | 支持 | 含占位符形状 |
+| 依 ECMA-376 的预设几何（`donut`、`blockArc`、`pie`、`trapezoid`、`mathMinus`、`mathEqual`、`lightningBolt`、`flowChartDecision`、`frame`、`bevel`、`cube`、`foldedCorner`、`plaque`、`star10`–`star32`） | 支持 | 支持 | 几何取自标准自带的导引公式，测试对照定义钉死：同一路径按 even-odd 规则填充，bevel/cube 的多条路径分别着色并依次覆盖，调整值（`a:avLst`）控制厚度、角度与比例 |
 | `p:pic` 图片 | 支持 | 支持 | PNG、JPEG、GIF、BMP、TIFF、SVG |
 | `p:pic` 的引用写在微软 SVG 扩展上 | 支持 | 支持 | `a:blip` 上可能完全没有 `r:embed`，唯一的引用是嵌套的 `asvg:svgBlip r:embed`。若 `a:blip` 上有位图引用，则始终优先于 SVG，因此两者都存在时使用回退位图 |
 | `p:pic` 含 SVG | 支持 | 支持（有明确子集） | 见下文「SVG 图片」 |
@@ -326,7 +328,7 @@ if bad := pres.UnsupportedShapes(); len(bad) > 0 {
 | --- | --- | --- | --- |
 | 图片裁剪（`a:srcRect`） | 支持 | 支持 | `p:pic`，以及幻灯片或版式的 `p:bg` 背景图片 |
 | 图片不透明度（`a:alphaModFix`） | 支持 | 支持 | |
-| 预置几何调整值（`a:avLst`） | 支持 | 支持 | 圆角矩形半径、箭头比例、连接线折角、标注尾巴 |
+| 预置几何调整值（`a:avLst`） | 支持 | 支持 | 圆角矩形半径、箭头比例、连接线折角、标注尾巴、donut 与 blockArc 的环厚、扇形的起止角度、梯形的收分、画框的边框宽度、立方体的厚度、折角的折边 |
 | 自定义几何（`a:custGeom`） | 支持 | 支持 | 任意多边形与自由曲线连接线，含其箭头端 |
 | 箭头端（`a:headEnd` / `a:tailEnd`） | 支持 | 支持 | 写在形状自己的 `a:ln` 上 |
 | 占位符 `type` 与 `idx` | 支持 | 支持 | 占位符没有类型时**省略** `type` 属性，因为 `ST_PlaceholderType` 没有空值成员 |
