@@ -140,3 +140,121 @@ func TestArcStrokeFollowsItsCurve(t *testing.T) {
 		t.Errorf("arc stroke sits %.2fpx off its own curve (worst at x=%d); the joints are quantised", worst, worstX)
 	}
 }
+
+// TestWideArcStrokeKeepsItsWidth pins the wide stroke: the band around the
+// path is filled as one polygon, so the stroke keeps its width where the
+// path turns.
+//
+// A band per segment thinned out where consecutive segments ran almost
+// parallel, which is exactly where an arc leaves its baseline: the stroke
+// faded into a hairline for the last few pixels of the sweep.
+func TestWideArcStrokeKeepsItsWidth(t *testing.T) {
+	fc := NewFontCache()
+	// The template's own scale: a 13.33in slide at 2400px and a 3pt rule.
+	// The defect this pins is a fraction of a pixel at the golden scale.
+	opts := DefaultRenderOptions()
+	opts.Width = 2400
+	opts.FontCache = fc
+
+	// A shallow rule: 10.9in wide with a 0.1in sagitta, the shape the
+	// templates draw. A deep arc turns gently enough that the band never
+	// degenerates.
+	const (
+		offX     = 640080  // 0.7in
+		offY     = 1737360 // 1.9in
+		width    = 9966960 // 10.9in
+		height   = 182880  // 0.2in
+		borderPt = 3
+	)
+	p := New()
+	p.GetLayout().SetLayout(LayoutScreen16x9)
+	sh := p.GetActiveSlide().CreateAutoShape()
+	sh.SetAutoShapeType(AutoShapeArc)
+	sh.BaseShape.SetOffsetX(offX).SetOffsetY(offY)
+	sh.BaseShape.SetWidth(width).SetHeight(height)
+	sh.SetAdjustValue("adj1", 0)
+	sh.SetAdjustValue("adj2", 10800000)
+	sh.SetFill(NewFill().SetNoFill())
+	border := NewBorder()
+	border.SetSolidFill(NewColor("FF0000"))
+	border.SetWidth(borderPt)
+	sh.BaseShape.SetBorder(border)
+
+	img, err := p.SlideToImage(0, opts)
+	if err != nil {
+		var pe *PanicError
+		if errors.As(err, &pe) {
+			t.Fatalf("render: %v\n%s", err, pe.StackTrace())
+		}
+		t.Fatalf("render: %v", err)
+	}
+
+	layout := p.GetLayout()
+	scaleX := float64(opts.Width) / float64(layout.CX)
+	pw := maxInt(int(float64(borderPt)*12700.0*scaleX), 1)
+
+	inkAt := func(x, y int) float64 {
+		_, g, _, _ := img.At(x, y).RGBA()
+		return 1 - float64(g)/65535
+	}
+
+	// The stroke's width, measured over the columns where the arc runs
+	// along its baseline — the ends carry the cap, not the width.
+	minX, maxX := img.Bounds().Max.X, img.Bounds().Min.X
+	for x := img.Bounds().Min.X; x < img.Bounds().Max.X; x++ {
+		for y := img.Bounds().Min.Y; y < img.Bounds().Max.Y; y++ {
+			if inkAt(x, y) > 0 {
+				if x < minX {
+					minX = x
+				}
+				if x > maxX {
+					maxX = x
+				}
+			}
+		}
+	}
+	if maxX <= minX {
+		t.Fatal("the arc drew no ink")
+	}
+	// No column of the sweep may collapse to a hairline. A band drawn per
+	// segment degenerates where consecutive segments run almost parallel —
+	// exactly where the arc leaves its baseline — and the stroke thins out
+	// there, sometimes breaking away from the rest of the line.
+	//
+	// The ink is measured around the curve itself, so the cap that reaches
+	// past the arc's own end is not counted.
+	imgH := int(math.Round(float64(opts.Width) * float64(layout.CY) / float64(layout.CX)))
+	scaleY := float64(imgH) / float64(layout.CY)
+	toPx := func(emu int64, scale float64) int { return int(math.Round(float64(emu) * scale)) }
+	cx := float64(toPx(offX, scaleX)) + float64(toPx(width, scaleX))/2
+	cy := float64(toPx(offY, scaleY)) + float64(toPx(height, scaleY))/2
+	rx := float64(toPx(width, scaleX)) / 2
+	ry := float64(toPx(height, scaleY)) / 2
+
+	thinnest, thinnestX := math.Inf(1), 0
+	for x := minX; x <= maxX; x++ {
+		dx := (float64(x) + 0.5 - cx) / rx
+		if dx > 1 || dx < -1 {
+			continue
+		}
+		y := cy + ry*math.Sqrt(1-dx*dx)
+		top := int(math.Floor(y - float64(pw)/2 - 2))
+		bottom := int(math.Ceil(y + float64(pw)/2 + 2))
+		ink := 0.0
+		for row := top; row <= bottom; row++ {
+			if row < img.Bounds().Min.Y || row >= img.Bounds().Max.Y {
+				continue
+			}
+			ink += inkAt(x, row)
+		}
+		if ink < thinnest {
+			thinnest, thinnestX = ink, x
+		}
+	}
+	t.Logf("stroke width %dpx, thinnest column %.2fpx at x=%d", pw, thinnest, thinnestX)
+	if thinnest < 0.6*float64(pw) {
+		t.Errorf("thinnest column of the sweep carries %.2fpx of ink, want >= %.2fpx "+
+			"(a %dpx stroke); the band thins out where the arc leaves its baseline",
+			thinnest, 0.6*float64(pw), pw)
+	}
+}

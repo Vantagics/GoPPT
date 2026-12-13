@@ -5033,9 +5033,11 @@ func (r *renderer) drawLineAAF(x1, y1, x2, y2 float64, c color.RGBA, width int) 
 // strokePolylineAA strokes a path as one continuous anti-aliased line.
 //
 // A hairline is solved once per column, so no column is composited twice
-// and the stroke keeps the path's own geometry. A wider stroke is drawn
-// segment by segment from float coordinates: the segments meet on the
-// path's own points, so the band stays continuous there too.
+// and the stroke keeps the path's own geometry. A wider stroke is the band
+// around the whole path: the band is filled as one polygon, so the stroke
+// keeps its width where the path turns. A band per segment thins out where
+// consecutive segments run almost parallel, which is exactly where an arc
+// leaves its baseline.
 func (r *renderer) strokePolylineAA(pts []fpoint, c color.RGBA, width int) {
 	if len(pts) < 2 {
 		return
@@ -5044,9 +5046,50 @@ func (r *renderer) strokePolylineAA(pts []fpoint, c color.RGBA, width int) {
 		r.drawWuPath(pts, c)
 		return
 	}
-	for i := 1; i < len(pts); i++ {
-		r.drawLineAAF(pts[i-1].x, pts[i-1].y, pts[i].x, pts[i].y, c, width)
+	// The solid core carries width-1 pixels and the two anti-aliased edges
+	// add the last one, as the per-segment stroke did.
+	hw := float64(width)/2 - 0.5
+	if hw <= 0 {
+		hw = 0.5
 	}
+	left, right := offsetPolyline(pts, hw)
+	band := make([]fpoint, 0, len(left)+len(right))
+	band = append(band, left...)
+	for i := len(right) - 1; i >= 0; i-- {
+		band = append(band, right[i])
+	}
+	r.fillPolygon(band, c)
+	r.drawWuPath(left, c)
+	r.drawWuPath(right, c)
+}
+
+// offsetPolyline returns the two edges of a band of the given half-width
+// around a path. The normal at a point is the average of the two adjacent
+// segment directions, so a smooth path keeps a constant band width.
+func offsetPolyline(pts []fpoint, hw float64) ([]fpoint, []fpoint) {
+	n := len(pts)
+	left := make([]fpoint, 0, n)
+	right := make([]fpoint, 0, n)
+	for i, p := range pts {
+		var dx, dy float64
+		switch {
+		case i == 0:
+			dx, dy = pts[1].x-p.x, pts[1].y-p.y
+		case i == n-1:
+			dx, dy = p.x-pts[i-1].x, p.y-pts[i-1].y
+		default:
+			dx = (p.x - pts[i-1].x) + (pts[i+1].x - p.x)
+			dy = (p.y - pts[i-1].y) + (pts[i+1].y - p.y)
+		}
+		l := math.Hypot(dx, dy)
+		if l == 0 {
+			l = 1
+		}
+		nx, ny := -dy/l*hw, dx/l*hw
+		left = append(left, fpoint{p.x + nx, p.y + ny})
+		right = append(right, fpoint{p.x - nx, p.y - ny})
+	}
+	return left, right
 }
 
 // drawWuPath strokes a hairline along a path.
