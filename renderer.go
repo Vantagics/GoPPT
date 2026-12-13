@@ -5625,7 +5625,6 @@ func (r *renderer) fillRoundedRect(x, y, w, h, radius int, c color.RGBA) {
 		return
 	}
 	radius = minInt(radius, minInt(w/2, h/2))
-	r2 := float64(radius * radius)
 
 	// Fill center rectangle (no corner checks needed)
 	r.fillRectBlend(image.Rect(x+radius, y, x+w-radius, y+h), c)
@@ -5633,7 +5632,11 @@ func (r *renderer) fillRoundedRect(x, y, w, h, radius int, c color.RGBA) {
 	r.fillRectBlend(image.Rect(x, y+radius, x+radius, y+h-radius), c)
 	r.fillRectBlend(image.Rect(x+w-radius, y+radius, x+w, y+h-radius), c)
 
-	// Fill corners with circle test
+	// Fill the corners with a coverage test. The corner arc is a quarter
+	// circle, and a binary inside/outside test draws it as a staircase of
+	// whole pixels; the signed distance from the pixel centre to the arc
+	// gives the covered fraction, so the corner comes out as a smooth curve
+	// (blendPixelF keeps the draft mode's no-antialiasing contract).
 	corners := [4][2]int{
 		{x + radius, y + radius},         // top-left center
 		{x + w - radius, y + radius},     // top-right center
@@ -5650,15 +5653,58 @@ func (r *renderer) fillRoundedRect(x, y, w, h, radius int, c color.RGBA) {
 		ccx, ccy := corners[ci][0], corners[ci][1]
 		cr := cornerRects[ci]
 		for py := cr.Min.Y; py < cr.Max.Y; py++ {
-			dy := float64(py - ccy)
 			for px := cr.Min.X; px < cr.Max.X; px++ {
-				dx := float64(px - ccx)
-				if dx*dx+dy*dy <= r2 {
-					r.blendPixel(px, py, c)
-				}
+				r.blendPixelF(px, py, c, roundRectCornerCoverage(ccx, ccy, radius, px, py))
 			}
 		}
 	}
+}
+
+// roundRectCornerCoverage returns the fraction of the pixel at (px, py) that
+// the quarter-circle corner arc of a rounded rectangle covers.
+//
+// The arc is the circle of the given radius around (cx, cy); the covered
+// fraction follows from the signed distance of the pixel centre to that
+// circle, which spreads the transition over one pixel instead of snapping
+// it to whole pixels.
+func roundRectCornerCoverage(cx, cy, radius, px, py int) float64 {
+	dx := float64(px) + 0.5 - float64(cx)
+	dy := float64(py) + 0.5 - float64(cy)
+	d := math.Sqrt(dx*dx + dy*dy)
+	cov := float64(radius) + 0.5 - d
+	if cov <= 0 {
+		return 0
+	}
+	if cov >= 1 {
+		return 1
+	}
+	return cov
+}
+
+// roundedRectCoverage returns the fraction of the pixel at (px, py) that a
+// rounded rectangle covers: 1 over the straight runs, the corner arc's own
+// coverage over the four corners.
+func roundedRectCoverage(x, y, w, h, radius, px, py int) float64 {
+	if px < x || px >= x+w || py < y || py >= y+h {
+		return 0
+	}
+	if radius <= 0 {
+		return 1
+	}
+	var cx, cy int
+	switch {
+	case px < x+radius && py < y+radius:
+		cx, cy = x+radius, y+radius
+	case px >= x+w-radius && py < y+radius:
+		cx, cy = x+w-radius, y+radius
+	case px < x+radius && py >= y+h-radius:
+		cx, cy = x+radius, y+h-radius
+	case px >= x+w-radius && py >= y+h-radius:
+		cx, cy = x+w-radius, y+h-radius
+	default:
+		return 1
+	}
+	return roundRectCornerCoverage(cx, cy, radius, px, py)
 }
 
 // fillRoundedRectGradient paints a linear gradient inside a rounded
@@ -5699,7 +5745,8 @@ func (r *renderer) fillRoundedRectGradient(x, y, w, h, radius int, fill *Fill) {
 			if bx < bounds.Min.X || bx >= bounds.Max.X || by < bounds.Min.Y || by >= bounds.Max.Y {
 				continue
 			}
-			if !roundedRectContains(x, y, w, h, radius, bx, by) {
+			cov := r.draftCoverage(roundedRectCoverage(x, y, w, h, radius, bx, by))
+			if cov <= 0 {
 				continue
 			}
 			dxf := float64(px) + 0.5 - cx
@@ -5720,44 +5767,31 @@ func (r *renderer) fillRoundedRectGradient(x, y, w, h, radius int, fill *Fill) {
 				}
 				outC = ramp[int(seg*4096.0+0.5)]
 			}
-			a := int(outC[3])
+			// The corner arc covers part of the pixel; the gradient is
+			// blended in with that coverage so the arc stays smooth.
+			a := uint32(float64(outC[3]) * cov)
 			ia := 255 - a
 			dst := r.img.RGBAAt(bx, by)
 			r.img.SetRGBA(bx, by, color.RGBA{
-				R: uint8((int(outC[0])*a + int(dst.R)*ia) / 255),
-				G: uint8((int(outC[1])*a + int(dst.G)*ia) / 255),
-				B: uint8((int(outC[2])*a + int(dst.B)*ia) / 255),
+				R: uint8((uint32(outC[0])*a + uint32(dst.R)*ia) / 255),
+				G: uint8((uint32(outC[1])*a + uint32(dst.G)*ia) / 255),
+				B: uint8((uint32(outC[2])*a + uint32(dst.B)*ia) / 255),
 				A: 255,
 			})
 		}
 	}
 }
 
-// roundedRectContains reports whether the pixel lies inside a rounded
-// rectangle's silhouette: the straight runs plus the four corner arcs. It
-// matches the solid fill's own test (fillRoundedRect), so the gradient path
-// and the solid path cut the same corner.
-func roundedRectContains(x, y, w, h, radius, px, py int) bool {
-	if px < x || px >= x+w || py < y || py >= y+h {
-		return false
+// draftCoverage mirrors blendPixelF's draft rule: a draft render skips
+// anti-aliasing, so a partial coverage snaps to fully on or fully off.
+func (r *renderer) draftCoverage(coverage float64) float64 {
+	if !r.draft {
+		return coverage
 	}
-	if radius <= 0 {
-		return true
+	if coverage < 0.5 {
+		return 0
 	}
-	dx, dy := 0, 0
-	switch {
-	case px < x+radius && py < y+radius:
-		dx, dy = px-(x+radius), py-(y+radius)
-	case px >= x+w-radius && py < y+radius:
-		dx, dy = px-(x+w-radius), py-(y+radius)
-	case px < x+radius && py >= y+h-radius:
-		dx, dy = px-(x+radius), py-(y+h-radius)
-	case px >= x+w-radius && py >= y+h-radius:
-		dx, dy = px-(x+w-radius), py-(y+h-radius)
-	default:
-		return true
-	}
-	return dx*dx+dy*dy <= radius*radius
+	return 1
 }
 
 func (r *renderer) drawRoundedRect(x, y, w, h, radius int, c color.RGBA, lineWidth int) {
