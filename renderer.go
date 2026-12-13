@@ -2840,9 +2840,10 @@ func (r *renderer) renderArcBorder(s *AutoShape, x, y, w, h int, bc color.RGBA, 
 	if ls == BorderDash || ls == BorderDot {
 		r.drawDashedPolylineAA(pts, bc, pw, ls)
 	} else {
-		for i := 1; i < len(pts); i++ {
-			r.drawLineAA(int(pts[i-1].x), int(pts[i-1].y), int(pts[i].x), int(pts[i].y), bc, pw)
-		}
+		// The arc is stroked as one continuous path: drawn segment by
+		// segment every joint is quantised to a whole pixel, and a long
+		// shallow arc then reads as a staircase rather than a curve.
+		r.strokePolylineAA(pts, bc, pw)
 	}
 
 	// Draw arrowheads
@@ -4971,15 +4972,23 @@ func (r *renderer) drawBevelLineAA(x1, y1, x2, y2 int, c color.RGBA, width int) 
 }
 
 func (r *renderer) drawLineAA(x1, y1, x2, y2 int, c color.RGBA, width int) {
+	r.drawLineAAF(float64(x1), float64(y1), float64(x2), float64(y2), c, width)
+}
+
+// drawLineAAF strokes a line from float coordinates. drawLineAA rounds its
+// endpoints to whole pixels, and a path drawn through it steps at every
+// joint: a long shallow arc then breaks into a visible staircase instead of
+// the curve it describes. The path code needs the float form.
+func (r *renderer) drawLineAAF(x1, y1, x2, y2 float64, c color.RGBA, width int) {
 	if width <= 1 {
-		r.drawLineWu(float64(x1), float64(y1), float64(x2), float64(y2), c)
+		r.drawLineWu(x1, y1, x2, y2, c)
 		return
 	}
-	dx := float64(x2 - x1)
-	dy := float64(y2 - y1)
+	dx := x2 - x1
+	dy := y2 - y1
 	length := math.Sqrt(dx*dx + dy*dy)
 	if length < 0.5 {
-		r.blendPixel(x1, y1, c)
+		r.blendPixel(int(x1), int(y1), c)
 		return
 	}
 	nx := -dy / length
@@ -4993,14 +5002,14 @@ func (r *renderer) drawLineAA(x1, y1, x2, y2 int, c color.RGBA, width int) {
 		// blue. The edge Wu lines ride the quad boundary: on a wide bar the
 		// half-column spill matches PowerPoint's edge coverage (slide37).
 		quad := []fpoint{
-			{float64(x1) + nx*hw, float64(y1) + ny*hw},
-			{float64(x2) + nx*hw, float64(y2) + ny*hw},
-			{float64(x2) - nx*hw, float64(y2) - ny*hw},
-			{float64(x1) - nx*hw, float64(y1) - ny*hw},
+			{x1 + nx*hw, y1 + ny*hw},
+			{x2 + nx*hw, y2 + ny*hw},
+			{x2 - nx*hw, y2 - ny*hw},
+			{x1 - nx*hw, y1 - ny*hw},
 		}
 		r.fillPolygon(quad, c)
-		r.drawLineWu(float64(x1)+nx*hw, float64(y1)+ny*hw, float64(x2)+nx*hw, float64(y2)+ny*hw, c)
-		r.drawLineWu(float64(x1)-nx*hw, float64(y1)-ny*hw, float64(x2)-nx*hw, float64(y2)-ny*hw, c)
+		r.drawLineWu(x1+nx*hw, y1+ny*hw, x2+nx*hw, y2+ny*hw, c)
+		r.drawLineWu(x1-nx*hw, y1-ny*hw, x2-nx*hw, y2-ny*hw, c)
 		return
 	}
 	// 2-5px strokes go solid too, but with the quad pulled in half a column:
@@ -5011,14 +5020,112 @@ func (r *renderer) drawLineAA(x1, y1, x2, y2 int, c color.RGBA, width int) {
 	// pixel against the COM gold; ±(hw-0.5) keeps the total ink ~width px.
 	hwe := hw - 0.5
 	quad := []fpoint{
-		{float64(x1) + nx*hwe, float64(y1) + ny*hwe},
-		{float64(x2) + nx*hwe, float64(y2) + ny*hwe},
-		{float64(x2) - nx*hwe, float64(y2) - ny*hwe},
-		{float64(x1) - nx*hwe, float64(y1) - ny*hwe},
+		{x1 + nx*hwe, y1 + ny*hwe},
+		{x2 + nx*hwe, y2 + ny*hwe},
+		{x2 - nx*hwe, y2 - ny*hwe},
+		{x1 - nx*hwe, y1 - ny*hwe},
 	}
 	r.fillPolygon(quad, c)
-	r.drawLineWu(float64(x1)+nx*hwe, float64(y1)+ny*hwe, float64(x2)+nx*hwe, float64(y2)+ny*hwe, c)
-	r.drawLineWu(float64(x1)-nx*hwe, float64(y1)-ny*hwe, float64(x2)-nx*hwe, float64(y2)-ny*hwe, c)
+	r.drawLineWu(x1+nx*hwe, y1+ny*hwe, x2+nx*hwe, y2+ny*hwe, c)
+	r.drawLineWu(x1-nx*hwe, y1-ny*hwe, x2-nx*hwe, y2-ny*hwe, c)
+}
+
+// strokePolylineAA strokes a path as one continuous anti-aliased line.
+//
+// A hairline is solved once per column, so no column is composited twice
+// and the stroke keeps the path's own geometry. A wider stroke is drawn
+// segment by segment from float coordinates: the segments meet on the
+// path's own points, so the band stays continuous there too.
+func (r *renderer) strokePolylineAA(pts []fpoint, c color.RGBA, width int) {
+	if len(pts) < 2 {
+		return
+	}
+	if width <= 1 {
+		r.drawWuPath(pts, c)
+		return
+	}
+	for i := 1; i < len(pts); i++ {
+		r.drawLineAAF(pts[i-1].x, pts[i-1].y, pts[i].x, pts[i].y, c, width)
+	}
+}
+
+// drawWuPath strokes a hairline along a path.
+//
+// Drawing the path segment by segment quantises every joint to a whole
+// pixel, so a long shallow arc breaks into a visible staircase; drawing the
+// segments as Wu lines composites every joint twice, which beads the line.
+// Solving the path once per column keeps the stroke continuous and its ink
+// even.
+//
+// The solver walks the path left to right, so a path that runs the other
+// way is reversed first — an arc preset sweeps from its start angle to its
+// end angle, which for most angles means right to left. A path that folds
+// back on itself cannot be solved per column at all and falls back to the
+// per-segment form.
+func (r *renderer) drawWuPath(pts []fpoint, c color.RGBA) {
+	if len(pts) < 2 {
+		return
+	}
+	forward, backward := true, true
+	for i := 1; i < len(pts); i++ {
+		if pts[i].x < pts[i-1].x {
+			forward = false
+		}
+		if pts[i].x > pts[i-1].x {
+			backward = false
+		}
+	}
+	switch {
+	case forward:
+	case backward:
+		reversed := make([]fpoint, len(pts))
+		for i, p := range pts {
+			reversed[len(pts)-1-i] = p
+		}
+		pts = reversed
+	default:
+		for j := 1; j < len(pts); j++ {
+			r.drawLineWu(pts[j-1].x, pts[j-1].y, pts[j].x, pts[j].y, c)
+		}
+		return
+	}
+	minX, maxX := pts[0].x, pts[0].x
+	for _, p := range pts {
+		if p.x < minX {
+			minX = p.x
+		}
+		if p.x > maxX {
+			maxX = p.x
+		}
+	}
+	seg := 0
+	for x := int(math.Floor(minX)); x <= int(math.Ceil(maxX)); x++ {
+		xc := float64(x) + 0.5
+		// The end columns reach past the path's own extent; clamping keeps
+		// the cap on the path instead of extrapolating its last, steep
+		// segment away from the curve.
+		if xc < minX {
+			xc = minX
+		}
+		if xc > maxX {
+			xc = maxX
+		}
+		// The guard keeps seg+1 inside the path: the last segment is the
+		// one that ends it.
+		for seg+1 < len(pts)-1 && pts[seg+1].x <= xc {
+			seg++
+		}
+		a, b := pts[seg], pts[seg+1]
+		dx := b.x - a.x
+		y := a.y
+		if dx > 0 {
+			y = a.y + (b.y-a.y)*(xc-a.x)/dx
+		}
+		iy := int(math.Floor(y))
+		f := fpart(y)
+		r.blendPixelF(x, iy, c, 1-f)
+		r.blendPixelF(x, iy+1, c, f)
+	}
 }
 
 // drawDashedLineAA draws a dashed or dotted anti-aliased line.
@@ -5816,6 +5923,10 @@ func (r *renderer) strokeOpenPath(pts []fpoint, c color.RGBA, width int, closed 
 	if n < 2 {
 		return
 	}
+	// The closed preset outlines (the cloud callout, the donut and the
+	// block arc) keep the older per-segment stroke: their segments are a
+	// pixel long, and the int-truncated ends are what the measured
+	// rendering was tuned against.
 	for i := 0; i < n-1; i++ {
 		r.drawLineAA(int(pts[i].x), int(pts[i].y), int(pts[i+1].x), int(pts[i+1].y), c, width)
 	}
