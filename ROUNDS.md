@@ -509,3 +509,14 @@ roundedRectContains 裁到圆角轮廓内；roundRect 分支的渐变分支改�
 实测：同一个 roundRect（adj=10000，800px 宽下 350x262px），修复前左角往里 7px 处是渐变色
 rgb(255,0,13)，修复后是页面背景 rgb(255,255,255)；形状中心与顶边仍是渐变色。
 测试：roundrect_gradient_r176_test.go 钉死“渐变圆角矩形保留圆角”。
+6ai. **r177 圆角矩形的角做抗锯齿（圆角不再是一串整像素的台阶）**：
+roundRect 的圆角此前是二值判定：像素落在角圆内就整块填，不在就整块不填，
+于是四分之一圆弧被画成整像素的台阶——圆角卡片看着毛糙，「更圆润」这件事在预览里
+被渲染器拖了后腿。绘制器本来就有分数覆盖率的混合（blendPixelF），圆角却没用它。
+改法：角像素按像素中心到角圆的有符号距离算覆盖率（roundRectCornerCoverage），
+再用 blendPixelF 落笔；渐变那条路（r176）用同一个覆盖率裁剪并按覆盖率混合
+（roundedRectCoverage）。草稿渲染依旧不做抗锯齿——blendPixelF 与 draftCoverage
+都按「覆盖率不足一半视为空」的规则收口，Draft 契约不变。
+实测：同一个 roundRect（adj=10000，800px 宽下 350x262px），修复前圆角弧上一个过渡像素都没有，
+修复后有三十来个；草稿渲染仍然是零。
+测试：roundrect_aa_r177_test.go 钉死「圆角是抗锯齿的，草稿渲染不是」。
