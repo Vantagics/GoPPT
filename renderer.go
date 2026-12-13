@@ -2271,6 +2271,10 @@ func (r *renderer) renderAutoShapeFill(s *AutoShape, x, y, w, h int) {
 	case AutoShapeArc:
 		// Arc preset geometry has no fill by default (it's just a stroke).
 		// Skip fill for arc shapes.
+	case AutoShapeDonut:
+		r.fillArcFamily(donutGeometry(x, y, w, h, s.adjustValues), s.fill, rect)
+	case AutoShapeBlockArc:
+		r.fillArcFamily(blockArcGeometry(x, y, w, h, s.adjustValues), s.fill, rect)
 	case AutoShapeCan, AutoShapeFlowChartMagneticDisk:
 		r.fillCan(x, y, w, h, fc, s.adjustValues)
 	case AutoShapePie:
@@ -2299,6 +2303,10 @@ func (r *renderer) renderAutoShapeFill(s *AutoShape, x, y, w, h int) {
 		drawCircularArrow(r, float64(x)+float64(w)/2, float64(y)+float64(h)/2,
 			math.Min(float64(w), float64(h))/2, s.adjustValues, s.shapeType == "leftCircularArrow", fc)
 	default:
+		if outline, ok := presetShapeOutline(s.shapeType, x, y, w, h, s.adjustValues); ok {
+			r.fillPresetOutline(outline, s.fill, rect)
+			return
+		}
 		r.renderFill(s.fill, rect)
 	}
 }
@@ -2652,6 +2660,10 @@ func (r *renderer) renderAutoShapeBorder(s *AutoShape, x, y, w, h int) {
 		r.drawWedgeRoundRectCalloutBorder(x, y, w, h, bc, pw, s.adjustValues)
 	case AutoShapeArc:
 		r.renderArcBorder(s, x, y, w, h, bc, pw)
+	case AutoShapeDonut:
+		r.drawArcFamilyBorder(donutGeometry(x, y, w, h, s.adjustValues), bc, pw)
+	case AutoShapeBlockArc:
+		r.drawArcFamilyBorder(blockArcGeometry(x, y, w, h, s.adjustValues), bc, pw)
 	case AutoShapeArrowRight, AutoShapeArrowLeft, AutoShapeArrowUp, AutoShapeArrowDown:
 		// The stroke follows the arrow outline; the default below drew a
 		// rectangle around the bounding box, boxing the arrow in white.
@@ -2707,6 +2719,10 @@ func (r *renderer) renderAutoShapeBorder(s *AutoShape, x, y, w, h int) {
 			r.drawPolygon(pts, bc, pw)
 		}
 	default:
+		if outline, ok := presetShapeOutline(s.shapeType, x, y, w, h, s.adjustValues); ok {
+			r.strokePresetOutline(outline, bc, pw, s.border.Style)
+			return
+		}
 		r.drawRectBorder(image.Rect(x, y, x+w, y+h), bc, pw, s.border.Style)
 	}
 }
