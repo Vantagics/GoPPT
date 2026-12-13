@@ -496,3 +496,16 @@ arc 预设的描边走的就是这条求解器（r173 起），形状被压到�
 现在 x 跨度不足时退回逐段 Wu 描边（drawLineWu），竖线仍是那条线；
 其余路径的按列求解不受影响。
 测试：arc_stroke_r173_test.go 钉死“垂直路径不是一个点”（同一列至少覆盖 20 行）。
+6ah. **r176 渐变圆角矩形真的按圆角渲染（渐变面板不再画成硬方块）**：
+roundRect 预设的渐变填充此前是按外接矩形填的——渲染器的 roundRect 分支里，实体填充走
+fillRoundedRect（按半径画圆角），渐变填充却走 fillGradientLinear（填满整个外接矩形），
+于是每一块渐变面板在预览里都是四个硬直角，而 PowerPoint 画的是圆角。
+模板里的渐变封面板、侧栏、顶栏块都栽在这上面：预览比 PowerPoint 更“直”，
+正是这套模板要改掉的机器感来源。
+修法：新增 fillRoundedRectGradient——逐像素算渐变色，再用与实体填充同一套圆角判据
+roundedRectContains 裁到圆角轮廓内；roundRect 分支的渐变分支改走它。
+圆角判据与 fillRoundedRect 一致（同样的四个圆心、同样的 dx²+dy² <= r²），
+所以渐变与实体裁掉的是同一个角。
+实测：同一个 roundRect（adj=10000，800px 宽下 350x262px），修复前左角往里 7px 处是渐变色
+rgb(255,0,13)，修复后是页面背景 rgb(255,255,255)；形状中心与顶边仍是渐变色。
+测试：roundrect_gradient_r176_test.go 钉死“渐变圆角矩形保留圆角”。
