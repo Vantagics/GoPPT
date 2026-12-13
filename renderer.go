@@ -5141,6 +5141,15 @@ func (r *renderer) drawWuPath(pts []fpoint, c color.RGBA) {
 			maxX = p.x
 		}
 	}
+	if maxX-minX < 0.5 {
+		// A path that runs straight up or down has no columns to solve,
+		// and the solver would draw a single dot for it. The per-segment
+		// form draws the line it actually is.
+		for j := 1; j < len(pts); j++ {
+			r.drawLineWu(pts[j-1].x, pts[j-1].y, pts[j].x, pts[j].y, c)
+		}
+		return
+	}
 	seg := 0
 	for x := int(math.Floor(minX)); x <= int(math.Ceil(maxX)); x++ {
 		xc := float64(x) + 0.5

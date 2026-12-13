@@ -2,6 +2,8 @@ package gopresentation
 
 import (
 	"errors"
+	"image"
+	"image/color"
 	"math"
 	"os"
 	"testing"
@@ -138,6 +140,25 @@ func TestArcStrokeFollowsItsCurve(t *testing.T) {
 	t.Logf("worst deviation %.3fpx at x=%d; ink per column %.3f", worst, worstX, ratio)
 	if worst > 0.35 {
 		t.Errorf("arc stroke sits %.2fpx off its own curve (worst at x=%d); the joints are quantised", worst, worstX)
+	}
+}
+
+// TestVerticalPathIsNotASingleDot pins the degenerate path: a path that
+// runs straight up or down has no columns for the per-column solver, and
+// the stroke must still be a line rather than one dot.
+func TestVerticalPathIsNotASingleDot(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 40, 40))
+	r := &renderer{img: img}
+	ink := color.RGBA{R: 0, G: 0, B: 0, A: 255}
+	r.drawWuPath([]fpoint{{20, 5}, {20, 35}}, ink)
+	inked := 0
+	for y := 0; y < 40; y++ {
+		if img.RGBAAt(20, y).A > 0 {
+			inked++
+		}
+	}
+	if inked < 20 {
+		t.Errorf("the vertical stroke covers %d rows of the column, want the line it is", inked)
 	}
 }
 
