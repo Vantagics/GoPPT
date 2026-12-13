@@ -2188,7 +2188,10 @@ func (r *renderer) renderAutoShapeFill(s *AutoShape, x, y, w, h int) {
 		if s.fill.Type == FillSolid {
 			r.fillRoundedRect(x, y, w, h, radius, fc)
 		} else {
-			r.fillGradientLinear(rect, s.fill)
+			// A gradient fills the rounded silhouette, not its bounding
+			// box: painting the box drew a hard rectangle where Office
+			// draws a round panel (every gradient field in a deck).
+			r.fillRoundedRectGradient(x, y, w, h, radius, s.fill)
 		}
 	case AutoShapeTriangle:
 		r.fillTriangle(x, y, w, h, fc)
@@ -5656,6 +5659,105 @@ func (r *renderer) fillRoundedRect(x, y, w, h, radius int, c color.RGBA) {
 			}
 		}
 	}
+}
+
+// fillRoundedRectGradient paints a linear gradient inside a rounded
+// rectangle's silhouette.
+//
+// A gradient-filled roundRect used to be painted as its whole bounding box,
+// so every gradient panel in a deck came out with four hard corners while
+// Office draws it round. The ellipse gradient already had a masked path of
+// its own (fillEllipseGradientOver); this is the same shape for the
+// rectangle.
+func (r *renderer) fillRoundedRectGradient(x, y, w, h, radius int, fill *Fill) {
+	if radius <= 0 {
+		r.fillGradientLinear(image.Rect(x, y, x+w, y+h), fill)
+		return
+	}
+	pos, cols := gradientStopsRGBA(fill)
+	if pos == nil || w <= 0 || h <= 0 {
+		return
+	}
+	radius = minInt(radius, minInt(w/2, h/2))
+	var ramp [][4]uint8
+	if len(pos) == 2 && pos[1] > pos[0] {
+		ramp = gradEasedRamp(cols[0], cols[1])
+	}
+	rad := float64(fill.Rotation) * math.Pi / 180.0
+	cosA := math.Cos(rad)
+	sinA := math.Sin(rad)
+	cx, cy := float64(w)/2, float64(h)/2
+	maxProj := math.Abs(cx*cosA) + math.Abs(cy*sinA)
+	if maxProj < 1 {
+		maxProj = 1
+	}
+	invMaxProj := 1.0 / (2 * maxProj)
+	bounds := r.img.Bounds()
+	for py := 0; py < h; py++ {
+		for px := 0; px < w; px++ {
+			bx, by := x+px, y+py
+			if bx < bounds.Min.X || bx >= bounds.Max.X || by < bounds.Min.Y || by >= bounds.Max.Y {
+				continue
+			}
+			if !roundedRectContains(x, y, w, h, radius, bx, by) {
+				continue
+			}
+			dxf := float64(px) + 0.5 - cx
+			dyf := float64(py) + 0.5 - cy
+			t := (dxf*cosA + dyf*sinA + maxProj) * invMaxProj
+			if t < 0 {
+				t = 0
+			} else if t > 1 {
+				t = 1
+			}
+			outC := gradStopColor(pos, cols, t)
+			if ramp != nil {
+				seg := (t - pos[0]) / (pos[1] - pos[0])
+				if seg < 0 {
+					seg = 0
+				} else if seg > 1 {
+					seg = 1
+				}
+				outC = ramp[int(seg*4096.0+0.5)]
+			}
+			a := int(outC[3])
+			ia := 255 - a
+			dst := r.img.RGBAAt(bx, by)
+			r.img.SetRGBA(bx, by, color.RGBA{
+				R: uint8((int(outC[0])*a + int(dst.R)*ia) / 255),
+				G: uint8((int(outC[1])*a + int(dst.G)*ia) / 255),
+				B: uint8((int(outC[2])*a + int(dst.B)*ia) / 255),
+				A: 255,
+			})
+		}
+	}
+}
+
+// roundedRectContains reports whether the pixel lies inside a rounded
+// rectangle's silhouette: the straight runs plus the four corner arcs. It
+// matches the solid fill's own test (fillRoundedRect), so the gradient path
+// and the solid path cut the same corner.
+func roundedRectContains(x, y, w, h, radius, px, py int) bool {
+	if px < x || px >= x+w || py < y || py >= y+h {
+		return false
+	}
+	if radius <= 0 {
+		return true
+	}
+	dx, dy := 0, 0
+	switch {
+	case px < x+radius && py < y+radius:
+		dx, dy = px-(x+radius), py-(y+radius)
+	case px >= x+w-radius && py < y+radius:
+		dx, dy = px-(x+w-radius), py-(y+radius)
+	case px < x+radius && py >= y+h-radius:
+		dx, dy = px-(x+radius), py-(y+h-radius)
+	case px >= x+w-radius && py >= y+h-radius:
+		dx, dy = px-(x+w-radius), py-(y+h-radius)
+	default:
+		return true
+	}
+	return dx*dx+dy*dy <= radius*radius
 }
 
 func (r *renderer) drawRoundedRect(x, y, w, h, radius int, c color.RGBA, lineWidth int) {
